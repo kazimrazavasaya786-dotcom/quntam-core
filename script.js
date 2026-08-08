@@ -2504,10 +2504,11 @@ function prepareNextRoundOrFinish() {
       // 3+ survivors — normal elimination + adaptive inject
       const elimAdded = addEliminationRules(meltdownCount);
 
-      // Condition: All players' stability is below -5 (i.e. worse than -5) before 7 rounds
-      const allPlayersBelow5 = gameConfig.players.every(p => p.stability < -5);
-      const before7Rounds = gameState.currentRound < 7;
-      const shouldAddAdditionalRules = allPlayersBelow5 && before7Rounds;
+      // Condition: All active players selected a value below 5 in the current round, and it is before round 7
+      const activeParticipants = gameConfig.players.filter(p => p.lastChoice !== null);
+      const allSelectedBelow5 = activeParticipants.length > 0 && activeParticipants.every(p => p.lastChoice < 5);
+      const beforeRound7 = gameState.currentRound < 7;
+      const shouldAddAdditionalRules = allSelectedBelow5 && beforeRound7;
 
       if (shouldAddAdditionalRules) {
         const adaptive = decideAdaptiveInjections({
@@ -2531,10 +2532,11 @@ function prepareNextRoundOrFinish() {
         reasons: ['Final duel: only Same-Value DQ and Zero-One Override remain active.']
       })) return;
     } else {
-      // Condition: All players' stability is below -5 (i.e. worse than -5) before 7 rounds
-      const allPlayersBelow5 = gameConfig.players.every(p => p.stability < -5);
-      const before7Rounds = gameState.currentRound < 7;
-      const shouldAddAdditionalRules = allPlayersBelow5 && before7Rounds;
+      // Condition: All active players selected a value below 5 in the current round, and it is before round 7
+      const activeParticipants = gameConfig.players.filter(p => p.lastChoice !== null);
+      const allSelectedBelow5 = activeParticipants.length > 0 && activeParticipants.every(p => p.lastChoice < 5);
+      const beforeRound7 = gameState.currentRound < 7;
+      const shouldAddAdditionalRules = allSelectedBelow5 && beforeRound7;
 
       if (shouldAddAdditionalRules) {
         const { injected, analysis } = decideAdaptiveInjections({
