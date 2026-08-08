@@ -106,15 +106,6 @@ const ADAPTIVE_RULE_POOL = {
     tags: ['cluster', 'low_meta'],
     params: { requireEven: true }
   },
-  second_closest: {
-    id: 'second_closest',
-    name: 'Echo Inversion',
-    shortTag: '2nd Closest',
-    desc: 'The node closest to the target is ignored. The second-closest node wins the round instead.',
-    trigger: 'Adaptive Engine — overturns “always aim exact” certainty.',
-    tags: ['dominance', 'repeat'],
-    params: {}
-  },
   ceiling_cap: {
     id: 'ceiling_cap',
     name: 'Ceiling Cap',
@@ -1365,14 +1356,14 @@ function analyzeMetaPressure() {
   if (std < 9 && allChoices.length >= 3) {
     score += 0.32;
     reasons.push('Choices are tightly clustered — the field looks solved.');
-    suggested.push('band_collapse', 'parity_lock', 'second_closest');
+    suggested.push('band_collapse', 'parity_lock');
   }
 
   const winners = recent.map(r => r.winnerId).filter(id => id !== null && id !== undefined);
   if (winners.length >= 2 && winners.every(w => w === winners[0])) {
     score += 0.22;
     reasons.push('Same node is dominating consecutive rounds.');
-    suggested.push('second_closest', 'anchor_ban');
+    suggested.push('anchor_ban');
   }
 
   // Even round 1 can feel finished if everyone already plays the low meta
@@ -1387,7 +1378,7 @@ function analyzeMetaPressure() {
   if (highRatio >= 0.45 && isDynamicRuleActive('floor_ban')) {
     score += 0.2;
     reasons.push('Field over-corrected into the high band.');
-    suggested.push('ceiling_cap', 'second_closest');
+    suggested.push('ceiling_cap');
   }
 
   return {
@@ -1739,10 +1730,6 @@ function pickWinnerWithAdaptiveRules(validChoices, target, rule3Triggered) {
   const ranked = [...validChoices]
     .map(item => ({ ...item, diff: Math.abs(item.choice - target) }))
     .sort((a, b) => a.diff - b.diff);
-
-  if (isDynamicRuleActive('second_closest') && ranked.length >= 2) {
-    return { winnerId: ranked[1].id, echoInversion: true };
-  }
 
   const minDiff = ranked[0].diff;
   const winners = ranked.filter(r => r.diff === minDiff);
@@ -2516,12 +2503,23 @@ function prepareNextRoundOrFinish() {
     } else {
       // 3+ survivors — normal elimination + adaptive inject
       const elimAdded = addEliminationRules(meltdownCount);
-      const adaptive = decideAdaptiveInjections({
-        eliminationCount: meltdownCount,
-        alreadyQueued: elimAdded
-      });
-      allAdded = [...elimAdded, ...adaptive.injected];
-      analysis = adaptive.analysis;
+
+      // Condition: All players' stability is below -5 (i.e. worse than -5) before 7 rounds
+      const allPlayersBelow5 = gameConfig.players.every(p => p.stability < -5);
+      const before7Rounds = gameState.currentRound < 7;
+      const shouldAddAdditionalRules = allPlayersBelow5 && before7Rounds;
+
+      if (shouldAddAdditionalRules) {
+        const adaptive = decideAdaptiveInjections({
+          eliminationCount: meltdownCount,
+          alreadyQueued: elimAdded
+        });
+        allAdded = [...elimAdded, ...adaptive.injected];
+        analysis = adaptive.analysis;
+      } else {
+        allAdded = [...elimAdded];
+        analysis = { reasons: [] };
+      }
     }
 
     if (queueRuleNotices(allAdded, analysis)) return;
@@ -2533,11 +2531,18 @@ function prepareNextRoundOrFinish() {
         reasons: ['Final duel: only Same-Value DQ and Zero-One Override remain active.']
       })) return;
     } else {
-      const { injected, analysis } = decideAdaptiveInjections({
-        eliminationCount: 0,
-        alreadyQueued: []
-      });
-      if (queueRuleNotices(injected, analysis)) return;
+      // Condition: All players' stability is below -5 (i.e. worse than -5) before 7 rounds
+      const allPlayersBelow5 = gameConfig.players.every(p => p.stability < -5);
+      const before7Rounds = gameState.currentRound < 7;
+      const shouldAddAdditionalRules = allPlayersBelow5 && before7Rounds;
+
+      if (shouldAddAdditionalRules) {
+        const { injected, analysis } = decideAdaptiveInjections({
+          eliminationCount: 0,
+          alreadyQueued: []
+        });
+        if (queueRuleNotices(injected, analysis)) return;
+      }
     }
   }
 
