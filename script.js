@@ -2522,13 +2522,25 @@ function prepareNextRoundOrFinish() {
       gameState.lastDirectorReason = analysis.reasons[0];
     } else {
       // 3+ survivors — normal elimination + adaptive inject
-      const elimAdded = addEliminationRules(meltdownCount);
-      const adaptive = decideAdaptiveInjections({
-        eliminationCount: meltdownCount,
-        alreadyQueued: elimAdded
-      });
-      allAdded = [...elimAdded, ...adaptive.injected];
-      analysis = adaptive.analysis;
+      const participants = gameConfig.players.filter(p => p.lastChoice !== null);
+      const everyPlayerBelow5 = participants.length > 0 && participants.every(p => p.lastChoice < 5);
+      const isBeforeRound7 = gameState.currentRound < 7;
+      const applyRuleEngine = everyPlayerBelow5 && isBeforeRound7;
+
+      if (applyRuleEngine) {
+        const elimAdded = addEliminationRules(meltdownCount);
+        const adaptive = decideAdaptiveInjections({
+          eliminationCount: meltdownCount,
+          alreadyQueued: elimAdded
+        });
+        allAdded = [...elimAdded, ...adaptive.injected];
+        analysis = adaptive.analysis;
+      } else {
+        // Just add elimination rules otherwise
+        const elimAdded = addEliminationRules(meltdownCount);
+        allAdded = [...elimAdded];
+        analysis = { reasons: [] };
+      }
     }
 
     if (queueRuleNotices(allAdded, analysis)) return;
@@ -2540,11 +2552,18 @@ function prepareNextRoundOrFinish() {
         reasons: ['Final duel: only Same-Value DQ and Zero-One Override remain active.']
       })) return;
     } else {
-      const { injected, analysis } = decideAdaptiveInjections({
-        eliminationCount: 0,
-        alreadyQueued: []
-      });
-      if (queueRuleNotices(injected, analysis)) return;
+      const participants = gameConfig.players.filter(p => p.lastChoice !== null);
+      const everyPlayerBelow5 = participants.length > 0 && participants.every(p => p.lastChoice < 5);
+      const isBeforeRound7 = gameState.currentRound < 7;
+      const applyRuleEngine = everyPlayerBelow5 && isBeforeRound7;
+
+      if (applyRuleEngine) {
+        const { injected, analysis } = decideAdaptiveInjections({
+          eliminationCount: 0,
+          alreadyQueued: []
+        });
+        if (queueRuleNotices(injected, analysis)) return;
+      }
     }
   }
 
