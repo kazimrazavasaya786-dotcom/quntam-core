@@ -407,7 +407,7 @@ function syncClientFromHost(payload) {
       const winIds = lastRound.winnerIds || (lastRound.winnerId ? [lastRound.winnerId] : []);
       if (isNewReveal) {
         // Fresh transition into reveal — play the scramble animation
-        revealPlayerChoicesStaggered(winIds);
+        revealPlayerChoicesStaggered(winIds, lastRound.target);
       } else {
         // Re-sync (e.g. late state resend) — just show final values instantly
         gameConfig.players.forEach(p => {
@@ -2451,7 +2451,7 @@ function scrambleRevealBadge(p, winnerIds, target) {
   const finalText = p.isDisqualified ? `DQ (${p.lastChoice})` : p.lastChoice.toString();
   const finalClass = p.isDisqualified
     ? 'node-value-badge disqualified'
-    : (winIds.includes(p.id) ? 'node-value-badge winner green-glow' : 'node-value-badge revealed');
+    : (winnerIds.includes(p.id) ? 'node-value-badge winner green-glow' : 'node-value-badge revealed');
 
   let ticks = 0;
   const maxTicks = 6;
@@ -2592,7 +2592,7 @@ function finishMeltdownAndAdvanceRound() {
     });
 
     gameState.activeHumanIndex = -1;
-    gameState.phase = 'input';
+    gameState.phase = 'arena';
 
     roundNumberLcd.textContent = `Round ${gameState.currentRound}`;
 
@@ -2608,15 +2608,14 @@ function finishMeltdownAndAdvanceRound() {
       badge.className = p.isAlive ? 'node-value-badge' : 'node-value-badge disqualified';
     });
 
+    btnArenaAction.textContent = "Begin Inputs";
+    btnArenaAction.style.display = 'block';
+
     if (isOnlineHost()) {
       window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
     }
 
-    if (!isOnlineClient()) {
-      gatherNextInput();
-    } else {
-      switchScreen('arena');
-    }
+    switchScreen('arena');
   }
 }
 
@@ -3030,17 +3029,15 @@ function triggerRematch() {
   lcdAverage.textContent = '--.--';
   lcdTarget.textContent = '--.--';
   
-  gameState.phase = 'input';
+  gameState.phase = 'arena';
   lastSyncedPhase = null;
   switchScreen('arena');
   btnAbortGame.style.display = 'block';
+  btnArenaAction.textContent = "Begin Inputs";
+  btnArenaAction.style.display = 'block';
   
   if (isOnlineHost()) {
     window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
-  }
-  
-  if (!isOnlineClient()) {
-    gatherNextInput();
   }
   
   startGameMusic();
