@@ -404,9 +404,10 @@ function syncClientFromHost(payload) {
     lastSyncedPhase = phase;
     if (gameState.history.length > 0) {
       const lastRound = gameState.history[gameState.history.length - 1];
+      const winIds = lastRound.winnerIds || (lastRound.winnerId ? [lastRound.winnerId] : []);
       if (isNewReveal) {
         // Fresh transition into reveal — play the scramble animation
-        revealPlayerChoicesStaggered(lastRound.winnerId);
+        revealPlayerChoicesStaggered(winIds);
       } else {
         // Re-sync (e.g. late state resend) — just show final values instantly
         gameConfig.players.forEach(p => {
@@ -415,7 +416,7 @@ function syncClientFromHost(payload) {
           if (!badge) return;
           const pChoice = lastRound.choices[p.name];
           const isDq = lastRound.disqualifiedIds.includes(p.id);
-          const isWinner = lastRound.winnerId === p.id;
+          const isWinner = winIds.includes(p.id);
 
           if (isDq) {
             badge.textContent = `DQ (${pChoice})`;
@@ -436,10 +437,13 @@ function syncClientFromHost(payload) {
         lastRound.target,
         lastRound.disqualifiedIds
       );
-      const winner = gameConfig.players.find(p => p.id === lastRound.winnerId);
+      const winNames = gameConfig.players
+        .filter(p => winIds.includes(p.id))
+        .map(p => p.name)
+        .join(', ');
       if (clientStatus) {
-        clientStatus.textContent = winner
-          ? `Target ${lastRound.target.toFixed(2)}. ${winner.name} wins this round. Waiting for host...`
+        clientStatus.textContent = winNames
+          ? `Target ${lastRound.target.toFixed(2)}. ${winNames} win${winNames.includes(',') ? '' : 's'} this round. Waiting for host...`
           : `Target ${lastRound.target.toFixed(2)}. Waiting for host...`;
       }
       updateTensionIntensity();
@@ -1724,8 +1728,8 @@ function applyAdaptiveDisqualifiers(activePlayers, validChoices, disqualifiedIds
 }
 
 function pickWinnerWithAdaptiveRules(validChoices, target, rule3Triggered) {
-  if (rule3Triggered) return { winnerId: null, echoInversion: false };
-  if (!validChoices.length) return { winnerId: null, echoInversion: false };
+  if (rule3Triggered) return { winnerIds: [], echoInversion: false };
+  if (!validChoices.length) return { winnerIds: [], echoInversion: false };
 
   const ranked = [...validChoices]
     .map(item => ({ ...item, diff: Math.abs(item.choice - target) }))
@@ -1733,7 +1737,7 @@ function pickWinnerWithAdaptiveRules(validChoices, target, rule3Triggered) {
 
   const minDiff = ranked[0].diff;
   const winners = ranked.filter(r => r.diff === minDiff);
-  return { winnerId: winners[0].id, echoInversion: false };
+  return { winnerIds: winners.map(r => r.id), echoInversion: false };
 }
 
 function applyLowMajorityTax(activePlayers, stabilityUpdates) {
@@ -2203,19 +2207,25 @@ function evaluateRound() {
     }
   }
 
+  let winnerIds = [];
   // Standard / Echo Inversion winner pick (Echo only with 3+ nodes)
   if (!rule3Triggered) {
     if (numActive > 2) {
       const pick = pickWinnerWithAdaptiveRules(validChoices, target, rule3Triggered);
-      winnerId = pick.winnerId;
+      winnerIds = pick.winnerIds;
+      winnerId = winnerIds[0] || null;
       echoInversion = pick.echoInversion;
     } else if (validChoices.length > 0) {
       const ranked = [...validChoices]
         .map(item => ({ ...item, diff: Math.abs(item.choice - target) }))
         .sort((a, b) => a.diff - b.diff);
       const minDiff = ranked[0].diff;
-      winnerId = ranked.filter(r => r.diff === minDiff)[0].id;
+      const winners = ranked.filter(r => r.diff === minDiff);
+      winnerIds = winners.map(r => r.id);
+      winnerId = winnerIds[0] || null;
     }
+  } else if (winnerId !== null) {
+    winnerIds = [winnerId];
   }
 
   // Precision Spike — not used in final duel (only Same-Value + Override)
@@ -2243,7 +2253,7 @@ function evaluateRound() {
     if (p.isDisqualified) {
       // Disqualification penalty
       penalty = -1;
-    } else if (p.id === winnerId) {
+    } else if (winnerIds.includes(p.id)) {
       // Winner gets 0 penalty
       penalty = 0;
     } else {
@@ -2296,6 +2306,7 @@ function evaluateRound() {
     average: average,
     target: target,
     winnerId: winnerId,
+    winnerIds: winnerIds,
     disqualifiedIds: disqualifiedIds,
     stabilityUpdates: stabilityUpdates,
     exactMatchHit: exactMatchHit,
@@ -2316,7 +2327,7 @@ function evaluateRound() {
   lcdTarget.textContent = target.toFixed(2);
 
   // Reveal player choices with a staggered scramble effect for tension
-  revealPlayerChoicesStaggered(winnerId, target);
+  revealPlayerChoicesStaggered(winnerIds, target);
   gameConfig.players.forEach(p => {
     if (!p.isAlive) return;
     // Stability/liquid updates instantly; the number badge reveal is staggered above
@@ -2343,10 +2354,18 @@ function evaluateRound() {
   } else if (echoInversion && winnerId !== null) {
     const winnerName = gameConfig.players.find(p => p.id === winnerId).name;
     resultText += `Echo Inversion: second-closest wins — ${winnerName}. `;
-  } else if (winnerId !== null) {
-    const winnerName = gameConfig.players.find(p => p.id === winnerId).name;
-    const winnerChoice = gameConfig.players.find(p => p.id === winnerId).lastChoice;
-    resultText += `${winnerName} wins with ${winnerChoice}. `;
+  } else if (winnerIds.length > 0) {
+    const winNames = gameConfig.players
+      .filter(p => winnerIds.includes(p.id))
+      .map(p => p.name)
+      .join(', ');
+    const uniqueWinnerChoices = winnerIds
+      .map(id => gameConfig.players.find(p => p.id === id).lastChoice)
+      .filter((v, i, a) => a.indexOf(v) === i)
+      .join('/');
+    resultText += `${winNames} win${winnerIds.length > 1 ? '' : 's'} with ${uniqueWinnerChoices}. `;
+  } else {
+    resultText += `No winner this round. `;
   }
 
   if (exactMatchHit) {
@@ -2410,28 +2429,29 @@ function plotScaleResults(validChoices, target, disqualifiedIds) {
 
 // Reveal player choice badges one at a time with a slot-machine scramble.
 // Non-winners flip first, in order; the winner flips last for suspense.
-function revealPlayerChoicesStaggered(winnerId, target) {
+function revealPlayerChoicesStaggered(winnerIds, target) {
+  const winIds = Array.isArray(winnerIds) ? winnerIds : (winnerIds ? [winnerIds] : []);
   const alive = gameConfig.players.filter(p => p.isAlive);
-  const nonWinners = alive.filter(p => p.id !== winnerId);
-  const winner = alive.find(p => p.id === winnerId);
-  const order = winner ? [...nonWinners, winner] : alive;
+  const nonWinners = alive.filter(p => !winIds.includes(p.id));
+  const winners = alive.filter(p => winIds.includes(p.id));
+  const order = [...nonWinners, ...winners];
 
   order.forEach((p, index) => {
     setTimeout(() => {
-      scrambleRevealBadge(p, winnerId, target);
+      scrambleRevealBadge(p, winIds, target);
       playTickSound();
     }, index * 220);
   });
 }
 
-function scrambleRevealBadge(p, winnerId, target) {
+function scrambleRevealBadge(p, winnerIds, target) {
   const badge = document.getElementById(`node-val-${p.id}`);
   if (!badge || p.lastChoice === null || p.lastChoice === undefined) return;
 
   const finalText = p.isDisqualified ? `DQ (${p.lastChoice})` : p.lastChoice.toString();
   const finalClass = p.isDisqualified
     ? 'node-value-badge disqualified'
-    : (p.id === winnerId ? 'node-value-badge winner green-glow' : 'node-value-badge revealed');
+    : (winIds.includes(p.id) ? 'node-value-badge winner green-glow' : 'node-value-badge revealed');
 
   let ticks = 0;
   const maxTicks = 6;
