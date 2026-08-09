@@ -129,13 +129,18 @@ h1 {
 /* Screen Transitions */
 .screen {
   display: none;
-  animation: fadeIn 0.4s ease-out forwards;
+  animation: screenFadeIn 0.4s ease-out forwards;
 }
 
 .screen.active {
   display: flex;
   flex-direction: column;
   flex: 1;
+}
+
+@keyframes screenFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 @keyframes fadeIn {
