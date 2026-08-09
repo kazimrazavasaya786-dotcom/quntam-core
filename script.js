@@ -1142,6 +1142,7 @@ function startGame() {
   lastSyncedPhase = null;
   switchScreen('arena');
   btnAbortGame.style.display = 'block';
+  btnArenaAction.style.display = 'none';
 
   document.body.classList.remove('nodes-3', 'nodes-4', 'nodes-5');
   document.body.classList.add(`nodes-${gameConfig.nodeCount}`);
@@ -2558,7 +2559,7 @@ function finishMeltdownAndAdvanceRound() {
     });
 
     gameState.activeHumanIndex = -1;
-    gameState.phase = 'arena';
+    gameState.phase = 'input';
 
     roundNumberLcd.textContent = `Round ${gameState.currentRound}`;
 
@@ -2574,14 +2575,17 @@ function finishMeltdownAndAdvanceRound() {
       badge.className = p.isAlive ? 'node-value-badge' : 'node-value-badge disqualified';
     });
 
-    btnArenaAction.textContent = "Begin Inputs";
-    btnArenaAction.style.display = 'block';
+    btnArenaAction.style.display = 'none';
 
     if (isOnlineHost()) {
       window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
     }
 
     switchScreen('arena');
+
+    if (!isOnlineClient()) {
+      gatherNextInput();
+    }
   }
 }
 
@@ -2995,18 +2999,21 @@ function triggerRematch() {
   lcdAverage.textContent = '--.--';
   lcdTarget.textContent = '--.--';
   
-  gameState.phase = 'arena';
+  gameState.phase = 'input';
   lastSyncedPhase = null;
   switchScreen('arena');
   btnAbortGame.style.display = 'block';
-  btnArenaAction.textContent = "Begin Inputs";
-  btnArenaAction.style.display = 'block';
+  btnArenaAction.style.display = 'none';
   
   if (isOnlineHost()) {
     window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
   }
   
   startGameMusic();
+
+  if (!isOnlineClient()) {
+    gatherNextInput();
+  }
 }
 
 // Launch application on DOM Load
