@@ -88,15 +88,6 @@ const ADAPTIVE_RULE_POOL = {
     tags: ['repeat', 'dominance'],
     params: {}
   },
-  band_collapse: {
-    id: 'band_collapse',
-    name: 'Proximity Collapse',
-    shortTag: 'Proximity DQ',
-    desc: 'If two or more nodes land within 3 points of each other, those nodes are all disqualified.',
-    trigger: 'Adaptive Engine — shatters tight cluster metas.',
-    tags: ['cluster'],
-    params: { proximity: 3 }
-  },
   parity_lock: {
     id: 'parity_lock',
     name: 'Parity Lock',
@@ -1360,7 +1351,7 @@ function analyzeMetaPressure() {
   if (std < 9 && allChoices.length >= 3) {
     score += 0.32;
     reasons.push('Choices are tightly clustered — the field looks solved.');
-    suggested.push('band_collapse', 'parity_lock');
+    suggested.push('parity_lock');
   }
 
   const winners = recent.map(r => r.winnerId).filter(id => id !== null && id !== undefined);
@@ -1698,31 +1689,6 @@ function applyAdaptiveDisqualifiers(activePlayers, validChoices, disqualifiedIds
       stillValid.push(item);
     }
   });
-
-  // Proximity collapse among remaining valid nodes
-  if (dyn.band_collapse && stillValid.length >= 2) {
-    const prox = dyn.band_collapse.params.proximity || 3;
-    const collapseIds = new Set();
-    for (let i = 0; i < stillValid.length; i++) {
-      for (let j = i + 1; j < stillValid.length; j++) {
-        if (Math.abs(stillValid[i].choice - stillValid[j].choice) <= prox) {
-          collapseIds.add(stillValid[i].id);
-          collapseIds.add(stillValid[j].id);
-        }
-      }
-    }
-    if (collapseIds.size > 0) {
-      collapseIds.forEach(id => {
-        const p = gameConfig.players.find(pl => pl.id === id);
-        if (p) p.isDisqualified = true;
-        dq.add(id);
-      });
-      return {
-        validChoices: stillValid.filter(v => !collapseIds.has(v.id)),
-        disqualifiedIds: [...dq]
-      };
-    }
-  }
 
   return { validChoices: stillValid, disqualifiedIds: [...dq] };
 }
