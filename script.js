@@ -1143,17 +1143,13 @@ function startGame() {
   renderLogs();
   
   roundNumberLcd.textContent = `Round ${gameState.currentRound}`;
-  arenaInstructions.textContent = "Sequence initiated. Click 'Begin Inputs' to start player choices.";
-  btnArenaAction.textContent = "Begin Inputs";
-  btnArenaAction.style.display = 'block';
 
   lcdAverage.textContent = '--.--';
   lcdTarget.textContent = '--.--';
 
-  gameState.phase = 'arena';
+  gameState.phase = 'input';
   lastSyncedPhase = null;
   switchScreen('arena');
-  btnArenaAction.style.display = 'block';
   btnAbortGame.style.display = 'block';
 
   document.body.classList.remove('nodes-3', 'nodes-4', 'nodes-5');
@@ -1204,6 +1200,10 @@ function startGame() {
 
   // Start tension music (host / local only)
   startGameMusic();
+
+  if (!isOnlineClient()) {
+    gatherNextInput();
+  }
 }
 
 // Abort Game
@@ -2573,12 +2573,9 @@ function finishMeltdownAndAdvanceRound() {
     });
 
     gameState.activeHumanIndex = -1;
-    gameState.phase = 'arena';
+    gameState.phase = 'input';
 
     roundNumberLcd.textContent = `Round ${gameState.currentRound}`;
-    arenaInstructions.textContent = `Round ${gameState.currentRound} setup complete. Press 'Begin Inputs' to gather values.`;
-    btnArenaAction.textContent = "Begin Inputs";
-    btnArenaAction.style.display = 'block';
 
     // Clear plots and LCDs
     resetScalePlot();
@@ -2594,6 +2591,12 @@ function finishMeltdownAndAdvanceRound() {
 
     if (isOnlineHost()) {
       window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
+    }
+
+    if (!isOnlineClient()) {
+      gatherNextInput();
+    } else {
+      switchScreen('arena');
     }
   }
 }
@@ -3004,21 +3007,21 @@ function triggerRematch() {
   updateThreatMeterUI();
   
   roundNumberLcd.textContent = `Round ${gameState.currentRound}`;
-  arenaInstructions.textContent = "Rematch initiated. Press 'Begin Inputs' to gather values.";
-  btnArenaAction.textContent = "Begin Inputs";
-  btnArenaAction.style.display = 'block';
   
   lcdAverage.textContent = '--.--';
   lcdTarget.textContent = '--.--';
   
-  gameState.phase = 'arena';
+  gameState.phase = 'input';
   lastSyncedPhase = null;
   switchScreen('arena');
-  btnArenaAction.style.display = 'block';
   btnAbortGame.style.display = 'block';
   
   if (isOnlineHost()) {
     window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
+  }
+  
+  if (!isOnlineClient()) {
+    gatherNextInput();
   }
   
   startGameMusic();
