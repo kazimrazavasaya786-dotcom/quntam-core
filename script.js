@@ -2503,24 +2503,12 @@ function prepareNextRoundOrFinish() {
     } else {
       // 3+ survivors — normal elimination + adaptive inject
       const elimAdded = addEliminationRules(meltdownCount);
-
-      // Condition: All active players selected a value below 5 in the current round, and it is before round 7
-      const activeParticipants = gameConfig.players.filter(p => p.lastChoice !== null);
-      const allSelectedBelow5 = activeParticipants.length > 0 && activeParticipants.every(p => p.lastChoice < 5);
-      const beforeRound7 = gameState.currentRound < 7;
-      const shouldAddAdditionalRules = allSelectedBelow5 && beforeRound7;
-
-      if (shouldAddAdditionalRules) {
-        const adaptive = decideAdaptiveInjections({
-          eliminationCount: meltdownCount,
-          alreadyQueued: elimAdded
-        });
-        allAdded = [...elimAdded, ...adaptive.injected];
-        analysis = adaptive.analysis;
-      } else {
-        allAdded = [...elimAdded];
-        analysis = { reasons: [] };
-      }
+      const adaptive = decideAdaptiveInjections({
+        eliminationCount: meltdownCount,
+        alreadyQueued: elimAdded
+      });
+      allAdded = [...elimAdded, ...adaptive.injected];
+      analysis = adaptive.analysis;
     }
 
     if (queueRuleNotices(allAdded, analysis)) return;
@@ -2532,19 +2520,11 @@ function prepareNextRoundOrFinish() {
         reasons: ['Final duel: only Same-Value DQ and Zero-One Override remain active.']
       })) return;
     } else {
-      // Condition: All active players selected a value below 5 in the current round, and it is before round 7
-      const activeParticipants = gameConfig.players.filter(p => p.lastChoice !== null);
-      const allSelectedBelow5 = activeParticipants.length > 0 && activeParticipants.every(p => p.lastChoice < 5);
-      const beforeRound7 = gameState.currentRound < 7;
-      const shouldAddAdditionalRules = allSelectedBelow5 && beforeRound7;
-
-      if (shouldAddAdditionalRules) {
-        const { injected, analysis } = decideAdaptiveInjections({
-          eliminationCount: 0,
-          alreadyQueued: []
-        });
-        if (queueRuleNotices(injected, analysis)) return;
-      }
+      const { injected, analysis } = decideAdaptiveInjections({
+        eliminationCount: 0,
+        alreadyQueued: []
+      });
+      if (queueRuleNotices(injected, analysis)) return;
     }
   }
 
