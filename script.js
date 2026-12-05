@@ -585,7 +585,7 @@ function setupEventListeners() {
     if (standardSetupSections) standardSetupSections.style.display = 'block';
     if (btnStartGame) {
       btnStartGame.style.display = 'block';
-      btnStartGame.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg> Initialize Sequence';
+      btnStartGame.textContent = 'Begin Inputs';
     }
     if (window.Network) window.Network.goLocal();
     syncAudioToggleVisibility();
@@ -602,7 +602,7 @@ function setupEventListeners() {
     if (standardSetupSections) standardSetupSections.style.display = 'block';
     if (btnStartGame) {
       btnStartGame.style.display = 'block';
-      btnStartGame.innerHTML = 'Start Online Game';
+      btnStartGame.textContent = 'Begin Inputs';
     }
 
     const hostNameInput = document.getElementById('host-player-name');
@@ -1824,9 +1824,8 @@ function handleArenaAction() {
   if (isOnlineClient()) return; // Only the host advances phases online
   playSelectSound();
   
-  if (gameState.phase === 'arena' && (btnArenaAction.textContent === "Begin Inputs" || btnArenaAction.textContent.includes('Begin'))) {
-    gameState.phase = 'input';
-    gatherNextInput();
+  if (gameState.phase === 'setup' || gameState.phase === 'arena') {
+    startGame();
   } else if (gameState.phase === 'reveal') {
     evaluateRound();
   } else if (gameState.phase === 'meltdown_check') {
