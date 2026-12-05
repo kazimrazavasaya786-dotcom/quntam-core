@@ -1034,7 +1034,8 @@ function renderNodeConfigList() {
           <option value="green">Green Core</option>
         </select>
       </div>
-      <div>
+      <div class="character-pick">
+        <label class="character-pick-label" for="node-character-${i}">Character</label>
         <select id="node-character-${i}" class="node-character-select">
           ${TUBE_CHARACTERS.map((c, idx) => `<option value="${c.id}" ${idx === (i % TUBE_CHARACTERS.length) ? 'selected' : ''}>${c.name}</option>`).join('')}
         </select>
