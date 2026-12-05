@@ -56,10 +56,13 @@ const ADAPTIVE_RULE_POOL = {
     id: 'flux_multiplier',
     name: 'Flux Scale Factor',
     shortTag: 'Flux Mult',
-    desc: 'Each round the target multiplier is re-rolled between 0.5 and 1.5 (instead of the fixed ×0.8). The new multiplier is announced before inputs lock.',
+    desc: 'Each round the target multiplier is re-rolled as a one-decimal factor from 0.5 to 1.5 (e.g. 0.7, 1.1, 1.2, 1.3) instead of the fixed ×0.8. The new multiplier is announced before inputs lock.',
     trigger: 'Adaptive Engine — active while this protocol remains online; new factor every round.',
     tags: ['low_meta', 'cluster'],
-    params: { minMult: 0.5, maxMult: 1.5 }
+    params: {
+      // Only tenths — never values like 1.44
+      choices: [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]
+    }
   }
 };
 
@@ -355,7 +358,7 @@ function syncClientFromHost(payload) {
     renderActiveRulesTags();
     updateTargetMultiplierLabel();
     if (clientStatus) {
-      const m = (gameState.roundMultiplier != null ? gameState.roundMultiplier : DEFAULT_TARGET_MULTIPLIER).toFixed(2);
+      const m = Number(gameState.roundMultiplier != null ? gameState.roundMultiplier : DEFAULT_TARGET_MULTIPLIER).toFixed(1);
       clientStatus.textContent = `Round multiplier ×${m} announced. Waiting for host acknowledgment...`;
     }
     switchScreen('arena');
@@ -1401,7 +1404,7 @@ function decideAdaptiveInjections(options = {}) {
     return { injected, analysis };
   }
 
-  // Prefer inventing a new protocol when the meta is hot
+  // Invent Flux Scale Factor only — classic elimination rules come solely from addEliminationRules
   if (metaHot || metaCritical || (afterElim && analysis.score >= 0.28)) {
     const inventId = pickInventableRule(analysis);
     if (inventId && !alreadyQueued.includes(inventId)) {
@@ -1411,30 +1414,6 @@ function decideAdaptiveInjections(options = {}) {
         gameState.directorLastInjectRound = gameState.currentRound;
         gameState.lastDirectorReason = reason;
       }
-    }
-  }
-
-  // Also bring in a classic unmarked rule when pressure is high (not only on elim)
-  // Skip Precision Spike (2) once the field is shrinking toward a duel
-  if ((metaCritical || (afterElim && metaHot)) && injected.length < 2) {
-    const classic = getNextUnmarkedEliminationRule();
-    if (classic && !alreadyQueued.includes(classic) && !injected.includes(classic)) {
-      gameConfig.rules[`rule${classic}`] = true;
-      injected.push(classic);
-      gameState.directorLastInjectRound = gameState.currentRound;
-      if (!gameState.lastDirectorReason) {
-        gameState.lastDirectorReason = analysis.reasons[0] || 'Escalating classic protocol.';
-      }
-    }
-  }
-
-  // If elimination added nothing classic and invent failed, still try classic once
-  if (afterElim && injected.length === 0 && alreadyQueued.length === 0) {
-    const classic = getNextUnmarkedEliminationRule();
-    if (classic) {
-      gameConfig.rules[`rule${classic}`] = true;
-      injected.push(classic);
-      gameState.directorLastInjectRound = gameState.currentRound;
     }
   }
 
@@ -1481,7 +1460,7 @@ function showRuleNotice(ruleId, options = {}) {
     } else if (getAliveCount() === 2) {
       ruleNoticeContext.textContent = `Final duel locked. Only Same-Value DQ and Zero-One Override stay active — all other protocols are offline. ${def.trigger || ''}`;
     } else {
-      ruleNoticeContext.textContent = `A node was eliminated — or the Adaptive Engine escalated. This protocol was not selected at start and is now active. ${def.trigger || ''}`;
+      ruleNoticeContext.textContent = `A node was eliminated. This protocol was not selected at start and is now active. ${def.trigger || ''}`;
     }
   }
 
@@ -1510,9 +1489,10 @@ function getRoundMultiplier() {
 
 function rollRoundMultiplier() {
   const def = ADAPTIVE_RULE_POOL.flux_multiplier;
-  const minM = (def && def.params && def.params.minMult != null) ? def.params.minMult : 0.5;
-  const maxM = (def && def.params && def.params.maxMult != null) ? def.params.maxMult : 1.5;
-  const m = Math.round((minM + Math.random() * (maxM - minM)) * 100) / 100;
+  const choices = (def && def.params && Array.isArray(def.params.choices) && def.params.choices.length)
+    ? def.params.choices
+    : [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5];
+  const m = choices[Math.floor(Math.random() * choices.length)];
   gameState.roundMultiplier = m;
   return m;
 }
@@ -1521,7 +1501,7 @@ function updateTargetMultiplierLabel() {
   const label = document.getElementById('lcd-target-label');
   if (!label) return;
   const m = getRoundMultiplier();
-  label.textContent = `Target ×${m.toFixed(2)}`;
+  label.textContent = `Target ×${Number(m).toFixed(1)}`;
 }
 
 function showMultiplierNotice(options = {}) {
@@ -1529,10 +1509,10 @@ function showMultiplierNotice(options = {}) {
   const m = getRoundMultiplier();
   const badge = document.getElementById('rule-notice-badge');
   if (badge) badge.textContent = 'ROUND MULTIPLIER';
-  if (ruleNoticeTitle) ruleNoticeTitle.textContent = `Flux Scale Factor ×${m.toFixed(2)}`;
+  if (ruleNoticeTitle) ruleNoticeTitle.textContent = `Flux Scale Factor ×${Number(m).toFixed(1)}`;
   if (ruleNoticeDesc) {
     ruleNoticeDesc.textContent =
-      `This round’s target = average × ${m.toFixed(2)} (rolled between 0.5 and 1.5). Lock your value with this factor in mind.`;
+      `This round’s target = average × ${m.toFixed(1)} (one of 0.5–1.5 in tenths, e.g. 0.7, 1.1, 1.2). Lock your value with this factor in mind.`;
   }
   if (ruleNoticeContext) {
     ruleNoticeContext.textContent =
@@ -1690,7 +1670,7 @@ function renderActiveRulesTags() {
     if (def && def.shortTag) {
       let tag = def.shortTag;
       if (id === 'flux_multiplier' && gameState.roundMultiplier != null) {
-        tag = `Flux ×${Number(gameState.roundMultiplier).toFixed(2)}`;
+        tag = `Flux ×${Number(gameState.roundMultiplier).toFixed(1)}`;
       }
       activeRulesTags.innerHTML += `<span class="rule-tag rule-tag-adaptive">${tag}</span>`;
     }
@@ -2280,7 +2260,7 @@ function evaluateRound() {
   updateTensionIntensity();
 
   // Set Arena Instructions based on results
-  let resultText = `Target is ${target.toFixed(2)} (×${roundMult.toFixed(2)}). `;
+  let resultText = `Target is ${target.toFixed(2)} (×${Number(roundMult).toFixed(1)}). `;
   if (rule3Triggered) {
     const winnerName = gameConfig.players.find(p => p.id === winnerId).name;
     resultText += `Quantum Override triggered! ${winnerName} (100) overrides (0) and wins! `;
@@ -2649,7 +2629,7 @@ function renderLogs() {
       </div>
       <div class="log-data-grid">
         <div>Avg: ${record.average.toFixed(1)}</div>
-        <div style="text-align: right;">Mult: ${(record.multiplier != null ? record.multiplier : DEFAULT_TARGET_MULTIPLIER).toFixed(2)}</div>
+        <div style="text-align: right;">Mult: ${Number(record.multiplier != null ? record.multiplier : DEFAULT_TARGET_MULTIPLIER).toFixed(1)}</div>
       </div>
       <div>
         ${choicesHtml}

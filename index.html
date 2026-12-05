@@ -267,7 +267,7 @@
           <ol style="margin-left: 1.5rem; margin-top: 0.3rem; display: flex; flex-direction: column; gap: 0.3rem;">
             <li>All active nodes secretly select a value between <strong style="color: var(--accent-cyan);">0 and 100</strong>.</li>
             <li>The system calculates the average of all submissions.</li>
-            <li>The average is scaled by a multiplier (default <strong style="color: var(--accent-cyan);">0.8</strong>) to determine the target value. If Flux Scale Factor is online, that multiplier is re-rolled between <strong style="color: var(--accent-orange);">0.5 and 1.5</strong> each round and announced before inputs lock.</li>
+            <li>The average is scaled by a multiplier (default <strong style="color: var(--accent-cyan);">0.8</strong>) to determine the target value. If Flux Scale Factor is online, that multiplier is re-rolled each round as a one-decimal value from <strong style="color: var(--accent-orange);">0.5 to 1.5</strong> (e.g. 0.7, 1.1, 1.2, 1.3) and announced before inputs lock.</li>
             <li>The node closest to the target wins and suffers <strong style="color: var(--accent-green);">0 penalty</strong>. All other nodes lose 1 stability.</li>
           </ol>
         </div>
@@ -283,7 +283,7 @@
 
         <div>
           <strong style="color: var(--text-primary);">Adaptive Protocol Engine:</strong>
-          An onboard director watches for solved metas (for example everyone locking into 1–15). When play becomes predictable, it can activate unused classic elimination protocols and invent <strong style="color: var(--accent-orange);">Flux Scale Factor</strong> — a variable 0.5–1.5 target multiplier announced each round — so the arena never feels finished.
+          An onboard director watches for solved metas (for example everyone locking into 1–15). When play becomes predictable, it can invent <strong style="color: var(--accent-orange);">Flux Scale Factor</strong> — a one-decimal 0.5–1.5 target multiplier (e.g. 0.7, 1.1, 1.2) announced each round. Classic elimination protocols are added only when a node is eliminated (or selected at setup).
         </div>
       </div>
 
