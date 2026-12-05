@@ -28,7 +28,7 @@ const RULE_DEFINITIONS = {
     name: 'Disqualification Protocol',
     shortTag: 'Disqual. Override',
     desc: 'If multiple nodes select the exact same value, they are immediately disqualified and receive a stability penalty.',
-    trigger: 'Active when 4 or fewer nodes remain.',
+    trigger: 'Active once enabled (setup, elimination, or together with Flux Scale Factor).',
     source: 'classic'
   },
   2: {
@@ -1404,7 +1404,7 @@ function decideAdaptiveInjections(options = {}) {
     return { injected, analysis };
   }
 
-  // Invent Flux Scale Factor only — classic elimination rules come solely from addEliminationRules
+  // Invent Flux Scale Factor; always pair it with Same-Value Disqualification (rule 1)
   if (metaHot || metaCritical || (afterElim && analysis.score >= 0.28)) {
     const inventId = pickInventableRule(analysis);
     if (inventId && !alreadyQueued.includes(inventId)) {
@@ -1413,6 +1413,12 @@ function decideAdaptiveInjections(options = {}) {
         injected.push(inventId);
         gameState.directorLastInjectRound = gameState.currentRound;
         gameState.lastDirectorReason = reason;
+
+        // Same-value DQ rides with Flux — activate together if not already on
+        if (inventId === 'flux_multiplier' && !gameConfig.rules.rule1 && !alreadyQueued.includes(1)) {
+          gameConfig.rules.rule1 = true;
+          injected.push(1);
+        }
       }
     }
   }
@@ -2074,7 +2080,8 @@ function evaluateRound() {
 
   // 1. Check for Duplicate choices (Disqualification protocol Rule 1)
   // Triggers only when 4 or fewer active nodes remain in the arena
-  const rule1Active = gameConfig.rules.rule1 && (numActive <= 4);
+  // Same-value DQ applies whenever enabled (setup, elimination, or paired with Flux)
+  const rule1Active = !!gameConfig.rules.rule1;
 
   if (rule1Active) {
     const choiceCounts = {};
