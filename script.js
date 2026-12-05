@@ -738,8 +738,8 @@ function setupEventListeners() {
 
   bindClick(btnAckRuleNotice, acknowledgeRuleNotice);
 
-  // Start Game Button
-  bindClick(btnStartGame, startGame);
+  // Start Game Button — character choice, then the match starts
+  bindClick(btnStartGame, beginInputs);
 
   // Turn Screen Actions
   bindClick(btnAccessConfirm, () => {
@@ -1034,12 +1034,6 @@ function renderNodeConfigList() {
           <option value="green">Green Core</option>
         </select>
       </div>
-      <div class="character-pick">
-        <label class="character-pick-label" for="node-character-${i}">Character</label>
-        <select id="node-character-${i}" class="node-character-select">
-          ${TUBE_CHARACTERS.map((c, idx) => `<option value="${c.id}" ${idx === (i % TUBE_CHARACTERS.length) ? 'selected' : ''}>${c.name}</option>`).join('')}
-        </select>
-      </div>
     `;
     nodeConfigList.appendChild(row);
 
@@ -1079,6 +1073,65 @@ window.togglePersonalityDropdown = function(index) {
   }
 };
 
+let pendingCharacterByIndex = {};
+let characterPickQueue = [];
+
+function beginInputs() {
+  playSelectSound();
+  pendingCharacterByIndex = {};
+  characterPickQueue = [];
+
+  for (let i = 0; i < gameConfig.nodeCount; i++) {
+    const typeEl = document.getElementById(`node-type-${i}`);
+    const typeVal = typeEl ? typeEl.value : (i === 0 ? 'human' : 'ai');
+    if (typeVal === 'human') characterPickQueue.push(i);
+  }
+
+  if (characterPickQueue.length === 0) {
+    startGame();
+    return;
+  }
+  showNextCharacterPick();
+}
+
+function showNextCharacterPick() {
+  const screen = document.getElementById('character-select-screen');
+  const nameEl = document.getElementById('character-select-name');
+  const optionsEl = document.getElementById('character-select-options');
+  if (!screen || !optionsEl) {
+    startGame();
+    return;
+  }
+
+  const nodeIndex = characterPickQueue[0];
+  const nameInput = document.getElementById(`node-name-${nodeIndex}`);
+  const nodeName = (nameInput && nameInput.value.trim()) || `Node ${nodeIndex + 1}`;
+  if (nameEl) nameEl.textContent = nodeName;
+
+  optionsEl.innerHTML = TUBE_CHARACTERS.map(c => `
+    <button type="button" class="character-choice char-${c.id}" data-character="${c.id}">
+      ${characterMarkup(c.id, false)}
+      <span class="character-choice-name">${c.name}</span>
+    </button>
+  `).join('');
+
+  optionsEl.querySelectorAll('.character-choice').forEach(btn => {
+    btn.addEventListener('click', () => {
+      playSelectSound();
+      pendingCharacterByIndex[nodeIndex] = btn.dataset.character;
+      characterPickQueue.shift();
+      if (characterPickQueue.length > 0) {
+        showNextCharacterPick();
+      } else {
+        screen.style.display = 'none';
+        startGame();
+      }
+    });
+  });
+
+  screen.style.display = 'flex';
+}
+
 // Start Game and Initialize Player state
 function startGame() {
   playSelectSound();
@@ -1089,8 +1142,7 @@ function startGame() {
     const typeVal = document.getElementById(`node-type-${i}`).value;
     const personalityVal = document.getElementById(`node-ai-personality-${i}`).value;
     const themeVal = typeVal === 'human' ? document.getElementById(`node-theme-${i}`).value : 'green';
-    const characterEl = document.getElementById(`node-character-${i}`);
-    const characterVal = (characterEl && characterEl.value) || TUBE_CHARACTERS[i % TUBE_CHARACTERS.length].id;
+    const characterVal = pendingCharacterByIndex[i] || TUBE_CHARACTERS[i % TUBE_CHARACTERS.length].id;
     
     if (typeVal === 'human') {
       updateProfileStats(nameVal, { gamesPlayed: (getProfile(nameVal).gamesPlayed || 0) + 1 });
@@ -1859,7 +1911,7 @@ function handleArenaAction() {
   playSelectSound();
   
   if (gameState.phase === 'setup' || gameState.phase === 'arena') {
-    startGame();
+    beginInputs();
   } else if (gameState.phase === 'reveal') {
     evaluateRound();
   } else if (gameState.phase === 'meltdown_check') {

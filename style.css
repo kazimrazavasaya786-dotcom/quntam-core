@@ -766,6 +766,117 @@ input[type="text"]:focus, select:focus {
   box-shadow: 0 -2px 5px rgba(0, 0, 0, 0.5);
 }
 
+.character-select-panel {
+  width: min(520px, 100%);
+  padding: 1.4rem 1.2rem 1.2rem;
+  text-align: center;
+}
+
+.character-select-options {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0.65rem;
+  margin-top: 0.8rem;
+}
+
+.character-choice {
+  width: 92px;
+  min-height: 120px;
+  padding: 0.45rem 0.3rem 0.5rem;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(0, 0, 0, 0.28);
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.25rem;
+}
+
+.character-choice .tube-character {
+  position: relative;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  height: 72px;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+
+.character-choice-name {
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.character-choice:hover,
+.character-choice:focus-visible {
+  border-color: var(--accent-cyan);
+  box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.45);
+  outline: none;
+}
+
+.character-pick {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+.character-pick-label {
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+}
+
+.character-pick-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+
+.character-option {
+  appearance: none;
+  width: 72px;
+  min-height: 92px;
+  padding: 0.35rem 0.2rem 0.4rem;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(0, 0, 0, 0.25);
+  color: var(--text-primary);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.15rem;
+}
+
+.character-option .tube-character {
+  position: relative;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  height: 58px;
+  justify-content: flex-end;
+}
+
+.character-option-name {
+  font-size: 0.68rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.character-option.selected {
+  border-color: var(--accent-cyan);
+  box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.45), 0 0 12px rgba(0, 229, 255, 0.2);
+  background: rgba(0, 229, 255, 0.08);
+}
+
 .tube-character {
   position: absolute;
   left: 50%;
@@ -1808,6 +1919,11 @@ select {
   .node-config-row > div:nth-child(5),
   .node-config-row > div:nth-child(6) {
     grid-column: 1 / -1;
+  }
+
+  .character-pick-row {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
   }
 
   .nodes-count-buttons {
