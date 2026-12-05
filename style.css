@@ -197,7 +197,7 @@ h1 {
 
 .node-config-row {
   display: grid;
-  grid-template-columns: 80px 1.5fr 1fr 1fr;
+  grid-template-columns: 70px 1.3fr 0.9fr 0.9fr 0.85fr;
   gap: 1rem;
   align-items: center;
   background: rgba(255, 255, 255, 0.02);
@@ -765,6 +765,108 @@ input[type="text"]:focus, select:focus {
   border-radius: 0 0 4px 4px;
   box-shadow: 0 -2px 5px rgba(0, 0, 0, 0.5);
 }
+
+.tube-character {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 2;
+  width: 34px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+  transition: transform 0.45s ease, filter 0.45s ease;
+}
+
+.ch-antenna {
+  width: 2px;
+  height: 8px;
+  background: #d7e6ff;
+  position: relative;
+}
+.ch-antenna::after {
+  content: '';
+  position: absolute;
+  top: -4px;
+  left: -3px;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ch-head {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #d9fff2;
+  position: relative;
+  box-shadow: inset 0 -3px 0 rgba(0, 0, 0, 0.15);
+}
+.ch-eye {
+  position: absolute;
+  top: 7px;
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: #102018;
+}
+.ch-eye.left { left: 4px; }
+.ch-eye.right { right: 4px; }
+.ch-body {
+  width: 16px;
+  height: 24px;
+  margin-top: 2px;
+  border-radius: 7px 7px 4px 4px;
+  background: currentColor;
+}
+.ch-legs {
+  width: 16px;
+  height: 12px;
+  margin-top: 1px;
+  background:
+    linear-gradient(currentColor, currentColor) left / 6px 100% no-repeat,
+    linear-gradient(currentColor, currentColor) right / 6px 100% no-repeat;
+}
+
+.char-nova { color: #3dffc5; }
+.char-blaze { color: #ff6a2a; }
+.char-orbit { color: #b06bff; }
+.char-shield { color: #3aa0ff; }
+.char-pico { color: #ffe14a; }
+.char-blaze .ch-head { background: #ffd0b8; }
+.char-orbit .ch-head { background: #f0dcff; }
+.char-shield .ch-head { background: #d6ecff; }
+.char-pico .ch-head { background: #fff4bf; }
+
+.tube-character.dead {
+  transform: translateX(-50%) rotate(72deg);
+  transform-origin: 50% 90%;
+  filter: grayscale(1) brightness(0.55);
+}
+.tube-character.dead .ch-eye {
+  width: 6px;
+  height: 2px;
+  top: 9px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.tube-character.dead .ch-eye.left { left: 3px; }
+.tube-character.dead .ch-eye.right { right: 3px; }
+.tube-character.dead .ch-eye::before,
+.tube-character.dead .ch-eye::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 6px;
+  height: 2px;
+  background: #1a1a1a;
+}
+.tube-character.dead .ch-eye::before { transform: rotate(40deg); }
+.tube-character.dead .ch-eye::after { transform: rotate(-40deg); }
 
 /* Fluid fill core */
 .plasma-fluid {
@@ -1703,7 +1805,8 @@ select {
     grid-column: 2 / 2;
   }
 
-  .node-config-row > div:nth-child(5) {
+  .node-config-row > div:nth-child(5),
+  .node-config-row > div:nth-child(6) {
     grid-column: 1 / -1;
   }
 

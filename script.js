@@ -68,6 +68,24 @@ const ADAPTIVE_RULE_POOL = {
 
 const DEFAULT_TARGET_MULTIPLIER = 0.8;
 
+const TUBE_CHARACTERS = [
+  { id: 'nova', name: 'Nova' },
+  { id: 'blaze', name: 'Blaze' },
+  { id: 'orbit', name: 'Orbit' },
+  { id: 'shield', name: 'Shield' },
+  { id: 'pico', name: 'Pico' }
+];
+
+function characterMarkup(characterId, isDead) {
+  const id = TUBE_CHARACTERS.some(c => c.id === characterId) ? characterId : 'nova';
+  return `<div class="tube-character char-${id}${isDead ? ' dead' : ''}" aria-hidden="true">
+    <div class="ch-antenna"></div>
+    <div class="ch-head"><span class="ch-eye left"></span><span class="ch-eye right"></span></div>
+    <div class="ch-body"></div>
+    <div class="ch-legs"></div>
+  </div>`;
+}
+
 let gameState = {
   currentRound: 1,
   phase: 'setup', // 'setup', 'arena', 'input', 'reveal', 'meltdown_check', 'rule_notice', 'multiplier_notice', 'game_over'
@@ -1016,6 +1034,11 @@ function renderNodeConfigList() {
           <option value="green">Green Core</option>
         </select>
       </div>
+      <div>
+        <select id="node-character-${i}" class="node-character-select">
+          ${TUBE_CHARACTERS.map((c, idx) => `<option value="${c.id}" ${idx === (i % TUBE_CHARACTERS.length) ? 'selected' : ''}>${c.name}</option>`).join('')}
+        </select>
+      </div>
     `;
     nodeConfigList.appendChild(row);
 
@@ -1065,6 +1088,8 @@ function startGame() {
     const typeVal = document.getElementById(`node-type-${i}`).value;
     const personalityVal = document.getElementById(`node-ai-personality-${i}`).value;
     const themeVal = typeVal === 'human' ? document.getElementById(`node-theme-${i}`).value : 'green';
+    const characterEl = document.getElementById(`node-character-${i}`);
+    const characterVal = (characterEl && characterEl.value) || TUBE_CHARACTERS[i % TUBE_CHARACTERS.length].id;
     
     if (typeVal === 'human') {
       updateProfileStats(nameVal, { gamesPlayed: (getProfile(nameVal).gamesPlayed || 0) + 1 });
@@ -1076,6 +1101,7 @@ function startGame() {
       type: typeVal,
       personality: typeVal === 'ai' ? personalityVal : 'none',
       theme: themeVal,
+      character: characterVal,
       stability: 0,
       isAlive: true,
       lastChoice: null,
@@ -1730,14 +1756,15 @@ function renderArenaNodeCards() {
       <div class="plasma-tube-wrapper">
         <div class="plasma-tube-cap-top"></div>
         <div class="plasma-tube-cylinder">
+          ${characterMarkup(player.character, !player.isAlive || player.stability <= -10)}
           <div class="plasma-fluid theme-${player.theme || 'green'}" id="plasma-fluid-${player.id}"></div>
         </div>
         <div class="plasma-tube-cap-bottom"></div>
         
         <!-- Meltdown overlay -->
         <div class="meltdown-overlay" id="meltdown-overlay-${player.id}" style="display: none;">
-          <div class="meltdown-text">Meltdown</div>
-          <div class="meltdown-subtext">Core offline</div>
+          <div class="meltdown-text">Dead</div>
+          <div class="meltdown-subtext">Stability −10</div>
         </div>
       </div>
 
@@ -1790,6 +1817,12 @@ function updatePlayerLiquidUI(playerId) {
   // Clear old bubbles
   const existingBubbles = fluid.querySelectorAll('.plasma-bubble');
   existingBubbles.forEach(b => b.remove());
+
+  const figure = card.querySelector('.tube-character');
+  if (figure) {
+    const dead = !player.isAlive || player.stability <= -10;
+    figure.classList.toggle('dead', dead);
+  }
 
   if (player.isAlive) {
     for (let i = 0; i < bubbleCount; i++) {
