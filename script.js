@@ -60,33 +60,6 @@ const ADAPTIVE_RULE_POOL = {
     trigger: 'Adaptive Engine — active while this protocol remains online; new factor every round.',
     tags: ['low_meta', 'cluster'],
     params: { minMult: 0.5, maxMult: 1.5 }
-  },
-  anchor_ban: {
-    id: 'anchor_ban',
-    name: 'Anchor Nullification',
-    shortTag: 'Anchor Ban',
-    desc: 'Repeating last round’s winning value is disqualified. Anchoring on a “safe” number no longer works.',
-    trigger: 'Adaptive Engine — active while this protocol remains online.',
-    tags: ['repeat', 'dominance'],
-    params: {}
-  },
-  parity_lock: {
-    id: 'parity_lock',
-    name: 'Parity Lock',
-    shortTag: 'Parity Lock',
-    desc: 'Only even values are valid. Odd values are disqualified.',
-    trigger: 'Adaptive Engine — scrambles decimal habit and low-integer spam.',
-    tags: ['cluster', 'low_meta'],
-    params: { requireEven: true }
-  },
-  ceiling_cap: {
-    id: 'ceiling_cap',
-    name: 'Ceiling Cap',
-    shortTag: 'Ceiling Cap',
-    desc: 'Values above 80 are disqualified. Over-correcting into the high band is punished.',
-    trigger: 'Adaptive Engine — active while this protocol remains online.',
-    tags: ['overcorrect'],
-    params: { maxAllowed: 80 }
   }
 };
 
@@ -1341,7 +1314,7 @@ function analyzeMetaPressure() {
   if (lowRatio >= 0.5) {
     score += 0.4;
     reasons.push('Majority of nodes collapsed into the low band (≤15).');
-    suggested.push('flux_multiplier', 'parity_lock');
+    suggested.push('flux_multiplier');
   }
   if (veryLowRatio >= 0.4) {
     score += 0.25;
@@ -1356,14 +1329,14 @@ function analyzeMetaPressure() {
   if (std < 9 && allChoices.length >= 3) {
     score += 0.32;
     reasons.push('Choices are tightly clustered — the field looks solved.');
-    suggested.push('parity_lock', 'flux_multiplier');
+    suggested.push('flux_multiplier');
   }
 
   const winners = recent.map(r => r.winnerId).filter(id => id !== null && id !== undefined);
   if (winners.length >= 2 && winners.every(w => w === winners[0])) {
     score += 0.22;
     reasons.push('Same node is dominating consecutive rounds.');
-    suggested.push('anchor_ban');
+    suggested.push('flux_multiplier');
   }
 
   // Even round 1 can feel finished if everyone already plays the low meta
@@ -1378,7 +1351,7 @@ function analyzeMetaPressure() {
   if (highRatio >= 0.45) {
     score += 0.2;
     reasons.push('Field over-corrected into the high band.');
-    suggested.push('ceiling_cap');
+    suggested.push('flux_multiplier');
   }
 
   return {
@@ -1727,64 +1700,15 @@ function renderActiveRulesTags() {
   }
 }
 
-/** Apply inventable DQ filters after classic Rule 1. Mutates players + lists. */
-function applyAdaptiveDisqualifiers(activePlayers, validChoices, disqualifiedIds) {
-  const dyn = gameConfig.dynamicRules || {};
-  if (Object.keys(dyn).length === 0) {
-    return { validChoices, disqualifiedIds };
-  }
-
-  const prevWinnerChoice = (() => {
-    if (!gameState.history.length) return null;
-    const prev = gameState.history[gameState.history.length - 1];
-    if (!prev || prev.winnerId == null) return null;
-    const winnerPlayer = gameConfig.players.find(p => p.id === prev.winnerId);
-    if (!winnerPlayer) return null;
-    const name = winnerPlayer.name;
-    return prev.choices[name];
-  })();
-
-  const stillValid = [];
-  const dq = new Set(disqualifiedIds);
-
-  validChoices.forEach(item => {
-    const p = gameConfig.players.find(pl => pl.id === item.id);
-    if (!p) return;
-    let banned = false;
-    let choice = item.choice;
-
-    if (dyn.ceiling_cap && choice > (dyn.ceiling_cap.params.maxAllowed || 80)) banned = true;
-    if (dyn.parity_lock) {
-      const needEven = dyn.parity_lock.params.requireEven !== false;
-      if (needEven && choice % 2 !== 0) banned = true;
-      if (!needEven && choice % 2 === 0) banned = true;
-    }
-    if (dyn.anchor_ban && prevWinnerChoice !== null && prevWinnerChoice !== undefined && choice === prevWinnerChoice) {
-      banned = true;
-    }
-
-    if (banned) {
-      p.isDisqualified = true;
-      dq.add(p.id);
-    } else {
-      stillValid.push(item);
-    }
-  });
-
-  return { validChoices: stillValid, disqualifiedIds: [...dq] };
-}
-
-function pickWinnerWithAdaptiveRules(validChoices, target, rule3Triggered) {
-  if (rule3Triggered) return { winnerIds: [], echoInversion: false };
-  if (!validChoices.length) return { winnerIds: [], echoInversion: false };
+function pickClosestWinners(validChoices, target) {
+  if (!validChoices.length) return [];
 
   const ranked = [...validChoices]
     .map(item => ({ ...item, diff: Math.abs(item.choice - target) }))
     .sort((a, b) => a.diff - b.diff);
 
   const minDiff = ranked[0].diff;
-  const winners = ranked.filter(r => r.diff === minDiff);
-  return { winnerIds: winners.map(r => r.id), echoInversion: false };
+  return ranked.filter(r => r.diff === minDiff).map(r => r.id);
 }
 
 // Render static layout of player cards inside Arena
@@ -2196,17 +2120,11 @@ function evaluateRound() {
     });
   }
 
-  // Adaptive inventables only while 3+ nodes remain (duel = classic pair only)
-  if (numActive > 2) {
-    ({ validChoices, disqualifiedIds } = applyAdaptiveDisqualifiers(activePlayers, validChoices, disqualifiedIds));
-  }
-
   // 2. Calculations
   let average = 0;
   let target = 0;
   let winnerId = null;
   let exactMatchHit = false;
-  let echoInversion = false;
   const roundMult = getRoundMultiplier();
 
   // Populate choices summary for log
@@ -2240,29 +2158,16 @@ function evaluateRound() {
   }
 
   let winnerIds = [];
-  // Standard / Echo Inversion winner pick (Echo only with 3+ nodes)
   if (!rule3Triggered) {
-    if (numActive > 2) {
-      const pick = pickWinnerWithAdaptiveRules(validChoices, target, rule3Triggered);
-      winnerIds = pick.winnerIds;
-      winnerId = winnerIds[0] || null;
-      echoInversion = pick.echoInversion;
-    } else if (validChoices.length > 0) {
-      const ranked = [...validChoices]
-        .map(item => ({ ...item, diff: Math.abs(item.choice - target) }))
-        .sort((a, b) => a.diff - b.diff);
-      const minDiff = ranked[0].diff;
-      const winners = ranked.filter(r => r.diff === minDiff);
-      winnerIds = winners.map(r => r.id);
-      winnerId = winnerIds[0] || null;
-    }
+    winnerIds = pickClosestWinners(validChoices, target);
+    winnerId = winnerIds[0] || null;
   } else if (winnerId !== null) {
     winnerIds = [winnerId];
   }
 
   // Precision Spike — not used in final duel (only Same-Value + Override)
   const rule2Active = gameConfig.rules.rule2 && (numActive <= 3) && (numActive > 2);
-  if (rule2Active && winnerId !== null && !echoInversion) {
+  if (rule2Active && winnerId !== null) {
     const winnerChoice = gameConfig.players.find(p => p.id === winnerId).lastChoice;
     // float precision match check
     if (Math.abs(winnerChoice - target) < 0.0001) {
@@ -2340,8 +2245,7 @@ function evaluateRound() {
     disqualifiedIds: disqualifiedIds,
     stabilityUpdates: stabilityUpdates,
     exactMatchHit: exactMatchHit,
-    rule3Triggered: rule3Triggered,
-    echoInversion: echoInversion
+    rule3Triggered: rule3Triggered
   };
   gameState.history.push(roundRecord);
 
@@ -2380,9 +2284,6 @@ function evaluateRound() {
   if (rule3Triggered) {
     const winnerName = gameConfig.players.find(p => p.id === winnerId).name;
     resultText += `Quantum Override triggered! ${winnerName} (100) overrides (0) and wins! `;
-  } else if (echoInversion && winnerId !== null) {
-    const winnerName = gameConfig.players.find(p => p.id === winnerId).name;
-    resultText += `Echo Inversion: second-closest wins — ${winnerName}. `;
   } else if (winnerIds.length > 0) {
     const winNames = gameConfig.players
       .filter(p => winnerIds.includes(p.id))
