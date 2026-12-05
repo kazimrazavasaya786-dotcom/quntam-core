@@ -148,7 +148,7 @@
                 <span class="lcd-value" id="lcd-average">--.--</span>
               </div>
               <div class="lcd-block">
-                <span class="lcd-label">Target ×0.8</span>
+                <span class="lcd-label" id="lcd-target-label">Target ×0.8</span>
                 <span class="lcd-value result" id="lcd-target">--.--</span>
               </div>
             </div>
@@ -267,7 +267,7 @@
           <ol style="margin-left: 1.5rem; margin-top: 0.3rem; display: flex; flex-direction: column; gap: 0.3rem;">
             <li>All active nodes secretly select a value between <strong style="color: var(--accent-cyan);">0 and 100</strong>.</li>
             <li>The system calculates the average of all submissions.</li>
-            <li>The average is scaled by <strong style="color: var(--accent-cyan);">0.8</strong> to determine the target value.</li>
+            <li>The average is scaled by a multiplier (default <strong style="color: var(--accent-cyan);">0.8</strong>) to determine the target value. If Flux Scale Factor is online, that multiplier is re-rolled between <strong style="color: var(--accent-orange);">0.5 and 1.5</strong> each round and announced before inputs lock.</li>
             <li>The node closest to the target wins and suffers <strong style="color: var(--accent-green);">0 penalty</strong>. All other nodes lose 1 stability.</li>
           </ol>
         </div>
@@ -283,7 +283,7 @@
 
         <div>
           <strong style="color: var(--text-primary);">Adaptive Protocol Engine:</strong>
-          An onboard director watches for solved metas (for example everyone locking into 1–15). When play becomes predictable, it activates unused classic protocols and <strong style="color: var(--accent-orange);">invents new mid-game rules</strong> — floor bans, parity locks, low-band taxes, and more — so the arena never feels finished.
+          An onboard director watches for solved metas (for example everyone locking into 1–15). When play becomes predictable, it activates unused classic protocols and <strong style="color: var(--accent-orange);">invents new mid-game rules</strong> — Flux Scale Factor (variable 0.5–1.5 multiplier each round), parity locks, and more — so the arena never feels finished.
         </div>
       </div>
 

@@ -52,32 +52,14 @@ const RULE_DEFINITIONS = {
  * when players settle into a predictable meta (e.g. everyone guessing 1–15).
  */
 const ADAPTIVE_RULE_POOL = {
-  floor_ban: {
-    id: 'floor_ban',
-    name: 'Sub-Floor Quarantine',
-    shortTag: 'Floor Ban',
-    desc: 'Values at or below 10 are invalid and immediately disqualified. Breaks the ultra-low guessing meta.',
-    trigger: 'Adaptive Engine — active while this protocol remains online.',
+  flux_multiplier: {
+    id: 'flux_multiplier',
+    name: 'Flux Scale Factor',
+    shortTag: 'Flux Mult',
+    desc: 'Each round the target multiplier is re-rolled between 0.5 and 1.5 (instead of the fixed ×0.8). The new multiplier is announced before inputs lock.',
+    trigger: 'Adaptive Engine — active while this protocol remains online; new factor every round.',
     tags: ['low_meta', 'cluster'],
-    params: { maxBanned: 10 }
-  },
-  range_lift: {
-    id: 'range_lift',
-    name: 'Range Lift Directive',
-    shortTag: 'Range Lift',
-    desc: 'Valid inputs must be 25 or higher. Anything below is disqualified.',
-    trigger: 'Adaptive Engine — forces the field out of the bottom band.',
-    tags: ['low_meta'],
-    params: { minAllowed: 25 }
-  },
-  low_majority_tax: {
-    id: 'low_majority_tax',
-    name: 'Low-Band Cascade Tax',
-    shortTag: 'Low Tax',
-    desc: 'If a majority of living nodes pick 20 or below, every one of those nodes takes an extra −1 stability this round.',
-    trigger: 'Adaptive Engine — punishes coordinated low-band collapse.',
-    tags: ['low_meta'],
-    params: { threshold: 20 }
+    params: { minMult: 0.5, maxMult: 1.5 }
   },
   anchor_ban: {
     id: 'anchor_ban',
@@ -108,15 +90,19 @@ const ADAPTIVE_RULE_POOL = {
   }
 };
 
+const DEFAULT_TARGET_MULTIPLIER = 0.8;
+
 let gameState = {
   currentRound: 1,
-  phase: 'setup', // 'setup', 'arena', 'input', 'reveal', 'meltdown_check', 'rule_notice', 'game_over'
+  phase: 'setup', // 'setup', 'arena', 'input', 'reveal', 'meltdown_check', 'rule_notice', 'multiplier_notice', 'game_over'
   activeHumanIndex: -1, // DEPRECATED in multiplayer
   history: [],
   winnerId: null,
   ruleNoticeQueue: [],
   directorLastInjectRound: 0,
-  lastDirectorReason: ''
+  lastDirectorReason: '',
+  /** Active target scale factor for the current round (default 0.8; flux rule re-rolls 0.5–1.5). */
+  roundMultiplier: DEFAULT_TARGET_MULTIPLIER
 };
 
 let peerToPlayerMap = {}; // mapping of peerId -> playerId
@@ -281,7 +267,7 @@ function syncClientFromHost(payload) {
   const myPeerId = window.Network.getPeerId();
   myPlayerId = peerToPlayerMap[myPeerId] || null;
 
-  if (gameState.phase !== 'rule_notice') {
+  if (gameState.phase !== 'rule_notice' && gameState.phase !== 'multiplier_notice') {
     hideRuleNoticeModal();
   }
 
@@ -308,6 +294,7 @@ function syncClientFromHost(payload) {
   resetScalePlot();
   roundNumberLcd.textContent = `Round ${gameState.currentRound}`;
   renderLogs();
+  updateTargetMultiplierLabel();
   btnArenaAction.style.display = 'none';
   btnAbortGame.style.display = 'none';
 
@@ -380,8 +367,23 @@ function syncClientFromHost(payload) {
       showRuleNotice(gameState.ruleNoticeQueue[0], { announce: isNewNotice });
     }
     renderActiveRulesTags();
+    updateTargetMultiplierLabel();
     if (clientStatus) {
       clientStatus.textContent = 'New elimination protocol activated. Waiting for host acknowledgment...';
+    }
+    switchScreen('arena');
+    return;
+  }
+
+  if (phase === 'multiplier_notice') {
+    const isNewNotice = lastSyncedPhase !== 'multiplier_notice';
+    lastSyncedPhase = phase;
+    showMultiplierNotice({ announce: isNewNotice });
+    renderActiveRulesTags();
+    updateTargetMultiplierLabel();
+    if (clientStatus) {
+      const m = (gameState.roundMultiplier != null ? gameState.roundMultiplier : DEFAULT_TARGET_MULTIPLIER).toFixed(2);
+      clientStatus.textContent = `Round multiplier ×${m} announced. Waiting for host acknowledgment...`;
     }
     switchScreen('arena');
     return;
@@ -1126,6 +1128,7 @@ function startGame() {
   gameConfig.dynamicRules = {};
   gameState.directorLastInjectRound = 0;
   gameState.lastDirectorReason = '';
+  gameState.roundMultiplier = DEFAULT_TARGET_MULTIPLIER;
   
   // Render Arena UI baseline
   renderActiveRulesTags();
@@ -1137,6 +1140,7 @@ function startGame() {
 
   lcdAverage.textContent = '--.--';
   lcdTarget.textContent = '--.--';
+  updateTargetMultiplierLabel();
 
   gameState.phase = 'input';
   lastSyncedPhase = null;
@@ -1337,22 +1341,22 @@ function analyzeMetaPressure() {
   if (lowRatio >= 0.5) {
     score += 0.4;
     reasons.push('Majority of nodes collapsed into the low band (≤15).');
-    suggested.push('floor_ban', 'range_lift', 'low_majority_tax', 'parity_lock');
+    suggested.push('flux_multiplier', 'parity_lock');
   }
   if (veryLowRatio >= 0.4) {
     score += 0.25;
     reasons.push('Heavy spam of ultra-low values (≤8) — classic solved meta.');
-    suggested.push('floor_ban', 'range_lift');
+    suggested.push('flux_multiplier');
   }
   if (avgTarget < 22) {
     score += 0.28;
     reasons.push(`Target band collapsed (avg target ${avgTarget.toFixed(1)}).`);
-    suggested.push('floor_ban', 'range_lift', 'low_majority_tax');
+    suggested.push('flux_multiplier');
   }
   if (std < 9 && allChoices.length >= 3) {
     score += 0.32;
     reasons.push('Choices are tightly clustered — the field looks solved.');
-    suggested.push('parity_lock');
+    suggested.push('parity_lock', 'flux_multiplier');
   }
 
   const winners = recent.map(r => r.winnerId).filter(id => id !== null && id !== undefined);
@@ -1366,12 +1370,12 @@ function analyzeMetaPressure() {
   if (history.length === 1 && (lowRatio >= 0.55 || avgTarget < 25)) {
     score += 0.18;
     reasons.push('Round-1 low-number meta detected — injecting pressure early.');
-    suggested.push('floor_ban', 'low_majority_tax', 'range_lift');
+    suggested.push('flux_multiplier');
   }
 
-  // Over-correction into highs after a floor-style shock (future rounds)
+  // Over-correction into highs
   const highRatio = allChoices.filter(c => c >= 75).length / allChoices.length;
-  if (highRatio >= 0.45 && isDynamicRuleActive('floor_ban')) {
+  if (highRatio >= 0.45) {
     score += 0.2;
     reasons.push('Field over-corrected into the high band.');
     suggested.push('ceiling_cap');
@@ -1511,6 +1515,7 @@ function showRuleNotice(ruleId, options = {}) {
   ruleNoticeModal.style.display = 'flex';
   if (btnAckRuleNotice) {
     btnAckRuleNotice.style.display = isOnlineClient() ? 'none' : 'block';
+    btnAckRuleNotice.textContent = 'Acknowledge Protocol';
   }
 
   if (options.announce) {
@@ -1523,9 +1528,77 @@ function hideRuleNoticeModal() {
   if (ruleNoticeModal) ruleNoticeModal.style.display = 'none';
 }
 
+function getRoundMultiplier() {
+  if (isDynamicRuleActive('flux_multiplier') && gameState.roundMultiplier != null) {
+    return Number(gameState.roundMultiplier);
+  }
+  return DEFAULT_TARGET_MULTIPLIER;
+}
+
+function rollRoundMultiplier() {
+  const def = ADAPTIVE_RULE_POOL.flux_multiplier;
+  const minM = (def && def.params && def.params.minMult != null) ? def.params.minMult : 0.5;
+  const maxM = (def && def.params && def.params.maxMult != null) ? def.params.maxMult : 1.5;
+  const m = Math.round((minM + Math.random() * (maxM - minM)) * 100) / 100;
+  gameState.roundMultiplier = m;
+  return m;
+}
+
+function updateTargetMultiplierLabel() {
+  const label = document.getElementById('lcd-target-label');
+  if (!label) return;
+  const m = getRoundMultiplier();
+  label.textContent = `Target ×${m.toFixed(2)}`;
+}
+
+function showMultiplierNotice(options = {}) {
+  if (!ruleNoticeModal) return;
+  const m = getRoundMultiplier();
+  const badge = document.getElementById('rule-notice-badge');
+  if (badge) badge.textContent = 'ROUND MULTIPLIER';
+  if (ruleNoticeTitle) ruleNoticeTitle.textContent = `Flux Scale Factor ×${m.toFixed(2)}`;
+  if (ruleNoticeDesc) {
+    ruleNoticeDesc.textContent =
+      `This round’s target = average × ${m.toFixed(2)} (rolled between 0.5 and 1.5). Lock your value with this factor in mind.`;
+  }
+  if (ruleNoticeContext) {
+    ruleNoticeContext.textContent =
+      `Announced before Round ${gameState.currentRound} inputs. A new multiplier will be rolled again next round while this protocol stays online.`;
+  }
+  ruleNoticeModal.style.display = 'flex';
+  if (btnAckRuleNotice) {
+    btnAckRuleNotice.style.display = isOnlineClient() ? 'none' : 'block';
+    btnAckRuleNotice.textContent = 'Begin Round';
+  }
+  updateTargetMultiplierLabel();
+  renderActiveRulesTags();
+  if (options.announce) {
+    playWarningSound();
+    vibrate([60, 40, 80]);
+  }
+}
+
+function beginInputAfterMultiplierNotice() {
+  hideRuleNoticeModal();
+  if (btnAckRuleNotice) btnAckRuleNotice.textContent = 'Acknowledge Protocol';
+  gameState.phase = 'input';
+  updateTargetMultiplierLabel();
+  if (isOnlineHost()) {
+    window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
+  }
+  if (!isOnlineClient()) {
+    gatherNextInput();
+  }
+}
+
 function acknowledgeRuleNotice() {
   if (isOnlineClient()) return;
   playSelectSound();
+
+  if (gameState.phase === 'multiplier_notice') {
+    beginInputAfterMultiplierNotice();
+    return;
+  }
 
   if (!gameState.ruleNoticeQueue || gameState.ruleNoticeQueue.length === 0) {
     hideRuleNoticeModal();
@@ -1538,6 +1611,7 @@ function acknowledgeRuleNotice() {
     showRuleNotice(gameState.ruleNoticeQueue[0], { announce: true });
   } else {
     hideRuleNoticeModal();
+    if (btnAckRuleNotice) btnAckRuleNotice.textContent = 'Acknowledge Protocol';
     finishMeltdownAndAdvanceRound();
   }
 
@@ -1563,6 +1637,8 @@ function ensureDuelProtocols() {
   // Other rules must be gone in the duel
   gameConfig.rules.rule2 = false;
   gameConfig.dynamicRules = {};
+  gameState.roundMultiplier = DEFAULT_TARGET_MULTIPLIER;
+  updateTargetMultiplierLabel();
 
   if (!gameConfig.rules.rule1) {
     gameConfig.rules.rule1 = true;
@@ -1591,6 +1667,8 @@ function syncRulesForAliveCount() {
     gameConfig.rules.rule2 = false;
     gameConfig.rules.rule3 = false;
     gameConfig.dynamicRules = {};
+    gameState.roundMultiplier = DEFAULT_TARGET_MULTIPLIER;
+    updateTargetMultiplierLabel();
     renderActiveRulesTags();
     return [];
   }
@@ -1637,7 +1715,11 @@ function renderActiveRulesTags() {
   Object.keys(gameConfig.dynamicRules || {}).forEach(id => {
     const def = gameConfig.dynamicRules[id];
     if (def && def.shortTag) {
-      activeRulesTags.innerHTML += `<span class="rule-tag rule-tag-adaptive">${def.shortTag}</span>`;
+      let tag = def.shortTag;
+      if (id === 'flux_multiplier' && gameState.roundMultiplier != null) {
+        tag = `Flux ×${Number(gameState.roundMultiplier).toFixed(2)}`;
+      }
+      activeRulesTags.innerHTML += `<span class="rule-tag rule-tag-adaptive">${tag}</span>`;
     }
   });
   if (activeRulesTags.innerHTML === '') {
@@ -1671,8 +1753,6 @@ function applyAdaptiveDisqualifiers(activePlayers, validChoices, disqualifiedIds
     let banned = false;
     let choice = item.choice;
 
-    if (dyn.floor_ban && choice <= (dyn.floor_ban.params.maxBanned || 10)) banned = true;
-    if (dyn.range_lift && choice < (dyn.range_lift.params.minAllowed || 25)) banned = true;
     if (dyn.ceiling_cap && choice > (dyn.ceiling_cap.params.maxAllowed || 80)) banned = true;
     if (dyn.parity_lock) {
       const needEven = dyn.parity_lock.params.requireEven !== false;
@@ -1705,23 +1785,6 @@ function pickWinnerWithAdaptiveRules(validChoices, target, rule3Triggered) {
   const minDiff = ranked[0].diff;
   const winners = ranked.filter(r => r.diff === minDiff);
   return { winnerIds: winners.map(r => r.id), echoInversion: false };
-}
-
-function applyLowMajorityTax(activePlayers, stabilityUpdates) {
-  if (!isDynamicRuleActive('low_majority_tax')) return false;
-  const threshold = (gameConfig.dynamicRules.low_majority_tax.params.threshold || 20);
-  const lowPickers = activePlayers.filter(p => p.lastChoice <= threshold);
-  if (lowPickers.length === 0) return false;
-  if (lowPickers.length <= activePlayers.length / 2) return false;
-
-  let hit = false;
-  lowPickers.forEach(p => {
-    p.stability -= 1;
-    if (p.stability < -10) p.stability = -10;
-    stabilityUpdates[p.name] = (stabilityUpdates[p.name] || 0) - 1;
-    hit = true;
-  });
-  return hit;
 }
 
 // Render static layout of player cards inside Arena
@@ -2050,12 +2113,14 @@ function computeAIChoices() {
           const predictedOtherAvg = otherCount > 0 ? (otherSum / otherCount) : 40;
           
           // Solve algebraic equation for myChoice to hit target:
-          // target = ((OtherSum_of_averages + MyChoice) / numActive) * 0.8
+          // target = ((OtherSum_of_averages + MyChoice) / numActive) * mult
           // We want MyChoice = target
-          // MyChoice = ((predictedOtherAvg * (numActive - 1) + MyChoice) / numActive) * 0.8
-          // Solving: MyChoice = (predictedOtherAvg * (numActive - 1) * 0.8) / (numActive - 0.8)
+          const mult = getRoundMultiplier();
           const otherSumAverages = predictedOtherAvg * (numActive - 1);
-          const computedChoice = (otherSumAverages * 0.8) / (numActive - 0.8);
+          const denom = numActive - mult;
+          const computedChoice = denom !== 0
+            ? (otherSumAverages * mult) / denom
+            : predictedOtherAvg;
           choice = Math.floor(computedChoice);
         }
         break;
@@ -2142,7 +2207,7 @@ function evaluateRound() {
   let winnerId = null;
   let exactMatchHit = false;
   let echoInversion = false;
-  let lowTaxHit = false;
+  const roundMult = getRoundMultiplier();
 
   // Populate choices summary for log
   gameConfig.players.forEach(p => {
@@ -2152,7 +2217,7 @@ function evaluateRound() {
   if (validChoices.length > 0) {
     const sum = validChoices.reduce((acc, curr) => acc + curr.choice, 0);
     average = sum / validChoices.length;
-    target = average * 0.8;
+    target = average * roundMult;
   } else {
     // If everyone is disqualified, average and target are 0
     average = 0;
@@ -2244,9 +2309,6 @@ function evaluateRound() {
     }
   });
 
-  lowTaxHit = numActive > 2 && applyLowMajorityTax(activePlayers, stabilityUpdates);
-  if (lowTaxHit) someoneSizzled = true;
-
   // Near-miss calculations
   gameConfig.players.forEach(p => {
     p.nearMiss = false;
@@ -2272,14 +2334,14 @@ function evaluateRound() {
     choices: choicesSummary,
     average: average,
     target: target,
+    multiplier: roundMult,
     winnerId: winnerId,
     winnerIds: winnerIds,
     disqualifiedIds: disqualifiedIds,
     stabilityUpdates: stabilityUpdates,
     exactMatchHit: exactMatchHit,
     rule3Triggered: rule3Triggered,
-    echoInversion: echoInversion,
-    lowTaxHit: lowTaxHit
+    echoInversion: echoInversion
   };
   gameState.history.push(roundRecord);
 
@@ -2314,7 +2376,7 @@ function evaluateRound() {
   updateTensionIntensity();
 
   // Set Arena Instructions based on results
-  let resultText = `Target is ${target.toFixed(2)}. `;
+  let resultText = `Target is ${target.toFixed(2)} (×${roundMult.toFixed(2)}). `;
   if (rule3Triggered) {
     const winnerName = gameConfig.players.find(p => p.id === winnerId).name;
     resultText += `Quantum Override triggered! ${winnerName} (100) overrides (0) and wins! `;
@@ -2342,11 +2404,8 @@ function evaluateRound() {
     setTimeout(() => screens.arena.classList.remove('glitch-effect'), 400);
   }
 
-  if (lowTaxHit) {
-    resultText += `Low-Band Cascade Tax applied. `;
-  }
-
   arenaInstructions.textContent = resultText;
+  updateTargetMultiplierLabel();
   
   // Transition Phase to meltdown checks
   gameState.phase = 'meltdown_check';
@@ -2559,7 +2618,6 @@ function finishMeltdownAndAdvanceRound() {
     });
 
     gameState.activeHumanIndex = -1;
-    gameState.phase = 'input';
 
     roundNumberLcd.textContent = `Round ${gameState.currentRound}`;
 
@@ -2576,12 +2634,26 @@ function finishMeltdownAndAdvanceRound() {
     });
 
     btnArenaAction.style.display = 'none';
+    switchScreen('arena');
+
+    // Flux rule: roll a fresh 0.5–1.5 multiplier and announce it before inputs
+    if (isDynamicRuleActive('flux_multiplier') && survivors.length > 2) {
+      rollRoundMultiplier();
+      gameState.phase = 'multiplier_notice';
+      showMultiplierNotice({ announce: true });
+      if (isOnlineHost()) {
+        window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
+      }
+      return;
+    }
+
+    gameState.roundMultiplier = DEFAULT_TARGET_MULTIPLIER;
+    gameState.phase = 'input';
+    updateTargetMultiplierLabel();
 
     if (isOnlineHost()) {
       window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
     }
-
-    switchScreen('arena');
 
     if (!isOnlineClient()) {
       gatherNextInput();
@@ -2676,7 +2748,7 @@ function renderLogs() {
       </div>
       <div class="log-data-grid">
         <div>Avg: ${record.average.toFixed(1)}</div>
-        <div style="text-align: right;">Mult: 0.8</div>
+        <div style="text-align: right;">Mult: ${(record.multiplier != null ? record.multiplier : DEFAULT_TARGET_MULTIPLIER).toFixed(2)}</div>
       </div>
       <div>
         ${choicesHtml}
@@ -2987,6 +3059,7 @@ function triggerRematch() {
   gameConfig.dynamicRules = {};
   gameState.directorLastInjectRound = 0;
   gameState.lastDirectorReason = '';
+  gameState.roundMultiplier = DEFAULT_TARGET_MULTIPLIER;
   
   renderActiveRulesTags();
   renderArenaNodeCards();
@@ -2998,6 +3071,7 @@ function triggerRematch() {
   
   lcdAverage.textContent = '--.--';
   lcdTarget.textContent = '--.--';
+  updateTargetMultiplierLabel();
   
   gameState.phase = 'input';
   lastSyncedPhase = null;
