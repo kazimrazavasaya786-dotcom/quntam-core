@@ -604,6 +604,8 @@ function initApp() {
     };
 
     window.Network.events.onError = (message) => {
+      const codeBox = document.getElementById('host-room-code');
+      if (codeBox && codeBox.textContent === '...') codeBox.textContent = '----';
       const msg = document.getElementById('join-status-msg');
       if (msg) {
         msg.style.color = 'var(--accent-orange)';
@@ -669,6 +671,26 @@ function initApp() {
 }
 
 // Setup Event Listeners
+// Shows whether this device can reach the room server and the relay servers (helps when rooms will not connect)
+function showNetStatus(targetId) {
+  const el = document.getElementById(targetId);
+  if (!el || !window.Network || !window.Network.diagnose) return;
+  el.style.display = 'block';
+  el.textContent = 'Checking connection...';
+  window.Network.diagnose().then((d) => {
+    const sv = d.server.ok ? 'Room server OK (' + d.server.ms + ' ms)' : 'Room server NOT reachable (' + d.server.why + ')';
+    const rl = d.ice.relay ? 'relay OK' : (d.ice.srflx ? 'relay missing (direct only)' : 'no relay, no STUN');
+    el.innerHTML = '';
+    const line = document.createElement('div');
+    line.textContent = sv + ' | ' + rl;
+    line.style.color = d.server.ok ? 'var(--accent-cyan)' : 'var(--accent-orange)';
+    const small = document.createElement('div');
+    small.style.opacity = '0.6';
+    small.textContent = d.server.host + ' | ' + d.build;
+    el.appendChild(line); el.appendChild(small);
+  }).catch(() => { el.textContent = ''; });
+}
+
 function bindClick(el, handler) {
   if (el) el.addEventListener('click', handler);
 }
@@ -730,6 +752,9 @@ function setupEventListeners() {
 
     const hostNameInput = document.getElementById('host-player-name');
     const hostName = (hostNameInput && hostNameInput.value.trim()) || 'Host';
+    const codeBox = document.getElementById('host-room-code');
+    if (codeBox) codeBox.textContent = '...';   // shown until the room server answers
+    showNetStatus('net-status-host');
     if (window.Network) {
       window.Network.startHosting(hostName);
     }
@@ -753,6 +778,7 @@ function setupEventListeners() {
     renderLobbyList('join-lobby-list', []);
     if (window.Network) window.Network.goLocal();
     stopGameMusic();
+    showNetStatus('net-status-join');
     syncAudioToggleVisibility();
   });
 
@@ -2329,9 +2355,12 @@ function handleLockInput() {
 const AI_LEVELS = {
   //          noise = random wobble, depth = how far ahead it reasons, memory = rounds it remembers,
   //          uniq = avoids duplicate numbers, duel = plays the 0 vs 100 trap, safe = plays safer near meltdown
+  //          adaptive = how much it learns each opponent's habit of landing a fixed distance from the last target (0 to 1)
+  //          sims = how many imagined rounds it plays to pick the number most likely to win (0 = off)
+  //          sigmaFloor = the least uncertainty it assumes about an opponent's next number (smaller = sharper aim)
   easy:   { noise: 14, depth: 0.0, memory: 1, uniq: 0.3, duel: 0.0,  safe: 0.0, blunder: 0.18 },
-  medium: { noise: 6,  depth: 0.5, memory: 3, uniq: 0.8, duel: 0.35, safe: 0.5, blunder: 0.05 },
-  hard:   { noise: 2,  depth: 1.0, memory: 5, uniq: 1.0, duel: 0.8,  safe: 1.0, blunder: 0.0 }
+  medium: { noise: 1.5, depth: 1.1, memory: 6, uniq: 1.0, duel: 0.85, safe: 1.0, blunder: 0.0, adaptive: 0.5, sims: 60,  sigmaFloor: 5 },
+  hard:   { noise: 0,   depth: 1.3, memory: 8, uniq: 1.0, duel: 0.95, safe: 1.0, blunder: 0.0, adaptive: 1.0, sims: 220, sigmaFloor: 2.5 }
 };
 function getAiLevel() {
   if (isOnlineGame()) return 'hard'; // online rooms and matchmaking always use the strongest AI
@@ -2374,6 +2403,25 @@ function computeAIChoices() {
     pred = pred * (1 - 0.35 * level.depth) + rescaled * (0.35 * level.depth);
     // Keep extrapolating a clear trend
     if (driftN > 0 && level.depth > 0) pred += (drift / driftN) * 0.5 * level.depth;
+
+    // Hard only: anchor model. Many players aim a fixed distance above or below the target they just saw.
+    // Measure that habit for this opponent and predict their next pick from the newest target.
+    if (level.adaptive > 0 && rounds >= 2 && last.target > 0.5) {
+      let rs = 0, rw = 0;
+      for (let k = 0; k < look; k++) {
+        const h = hist[rounds - 1 - k], before = hist[rounds - 2 - k];
+        if (!before || !(before.target > 0.5)) continue;
+        const v = h.choices[op.name];
+        if (v === null || v === undefined) continue;
+        const w = Math.pow(0.75, k);
+        rs += w * Math.max(0, Math.min(3, v / before.target)); rw += w;
+      }
+      if (rw > 0) {
+        const anchor = (rs / rw) * rescaled;
+        const a = 0.5 * level.adaptive;
+        pred = pred * (1 - a) + Math.max(0, Math.min(100, anchor)) * a;
+      }
+    }
     return Math.max(0, Math.min(100, pred));
   }
 
@@ -2399,7 +2447,84 @@ function computeAIChoices() {
     return tot === 0 ? 0 : hi / tot;
   }
 
-  aiPlayers.forEach(p => {
+  const decided = {};   // bots that already chose this round: their numbers are known exactly to the next bot
+
+  // How much an opponent's number tends to jump from round to round (their unpredictability)
+  function opponentSpread(op) {
+    const look = Math.min(6, rounds);
+    const vals = [];
+    for (let k = 0; k < look; k++) {
+      const v = hist[rounds - 1 - k].choices[op.name];
+      if (v !== null && v !== undefined) vals.push(v);
+    }
+    if (vals.length < 3) return 12;
+    let sum = 0;
+    for (let i = 1; i < vals.length; i++) sum += Math.pow(vals[i - 1] - vals[i], 2);
+    const sd = Math.sqrt(sum / (vals.length - 1)) / 1.2;
+    return Math.max(level.sigmaFloor || 3, Math.min(25, sd));
+  }
+  function gauss() {
+    let u = 0, v = 0;
+    while (u === 0) u = Math.random();
+    while (v === 0) v = Math.random();
+    return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v);
+  }
+
+  function searchBestChoice(p, others, idealChoice, fallback) {
+    const unknown = [];   // opponents whose number is still a guess
+    const known = [];     // numbers already fixed this round (other bots)
+    others.forEach((o) => {
+      if (decided[o.id] !== undefined) { known.push(decided[o.id]); return; }
+      const mu = predictOpponent(o);
+      unknown.push({ mu: mu === null ? 50 * m : mu, sd: opponentSpread(o) });
+    });
+    const S = level.sims;
+    // The same imagined opponents are used for every candidate number, so the comparison is fair
+    const draws = [];
+    for (let s = 0; s < S; s++) {
+      draws.push(unknown.map((u) => Math.max(0, Math.min(100, Math.round(u.mu + gauss() * u.sd)))));
+    }
+    const dupRule = !!gameConfig.rules.rule1;
+    const duel = n === 2 && gameConfig.rules.rule3;
+    const lo = Math.max(0, Math.round(idealChoice) - 10), hi = Math.min(100, Math.round(idealChoice) + 10);
+    let best = fallback, bestScore = -1;
+    for (let c = lo; c <= hi; c++) {
+      let score = 0;
+      for (let s = 0; s < S; s++) {
+        const all = [c].concat(known, draws[s]);
+        let valid = all;
+        if (dupRule) {
+          const cnt = {};
+          all.forEach((v) => { cnt[v] = (cnt[v] || 0) + 1; });
+          valid = all.filter((v) => cnt[v] === 1);
+          if (cnt[c] > 1) continue;                    // I would be disqualified
+        }
+        if (!valid.length) continue;
+        if (duel && all.length === 2) {
+          if (c === 100 && all[1] === 0) { score += 1; continue; }
+          if (c === 0 && all[1] === 100) continue;
+        }
+        let sum = 0;
+        valid.forEach((v) => { sum += v; });
+        const target = (sum / valid.length) * m;
+        const mine = Math.abs(c - target);
+        let ties = 0, beaten = false;
+        valid.forEach((v) => {
+          const d = Math.abs(v - target);
+          if (d < mine - 1e-9) beaten = true;
+          else if (Math.abs(d - mine) < 1e-9) ties++;
+        });
+        if (!beaten) score += 1 / ties;
+      }
+      // Slight pull towards the mathematically ideal number to break near ties
+      const adj = score - Math.abs(c - idealChoice) * 0.02;
+      if (adj > bestScore) { bestScore = adj; best = c; }
+    }
+    return best;
+  }
+
+  // Bots choose in a random order each round, so no seat gets a permanent edge from seeing the others' numbers first
+  aiPlayers.slice().sort(() => Math.random() - 0.5).forEach(p => {
     const others = alive.filter(o => o.id !== p.id);
     let choice;
     let trap = false;
@@ -2442,10 +2567,17 @@ function computeAIChoices() {
       choice = choice * (1 - 0.3 * level.safe) + (m * (rounds ? (hist[rounds - 1].average || 20) : 40)) * 0.3 * level.safe;
     }
 
-    choice = Math.round(Math.max(0, Math.min(100, choice)));
+    const idealChoice = Math.max(0, Math.min(100, choice));
+    choice = Math.round(idealChoice);
+
+    // Medium / Hard: play the round many times in its head against the opponents' likely numbers and pick
+    // the whole number that wins most often. This also handles duplicate disqualification and the 0 vs 100 rule.
+    if (level.sims && !trap && rounds > 0) {
+      choice = searchBestChoice(p, others, idealChoice, choice);
+    }
 
     // Avoid duplicates with other AIs and with typical human "round number" habits
-    if (!trap && level.uniq > 0 && Math.random() < level.uniq) {
+    if (!trap && !level.sims && level.uniq > 0 && Math.random() < level.uniq) {
       const habit = new Set([0, 1, 10, 20, 25, 30, 33, 40, 50, 60, 69, 70, 75, 80, 90, 99, 100]);
       let tries = 0;
       while ((taken.has(choice) || (habit.has(choice) && choice > 1 && choice < 99 && Math.random() < 0.7)) && tries < 8) {
@@ -2455,6 +2587,7 @@ function computeAIChoices() {
     }
     taken.add(choice);
     p.lastChoice = Math.max(0, Math.min(100, choice));
+    decided[p.id] = p.lastChoice;
   });
 }
 

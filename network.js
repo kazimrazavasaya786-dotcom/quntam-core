@@ -70,7 +70,14 @@ const QCNames = (function () {
 // Switched off while the player count is small. Set to true to bring the button back.
 const ONLINE_QUEUE_ENABLED = false;
 
-const PEER_OPTIONS = {
+// Room codes come from a PeerJS "signaling" server. By default the free public one (0.peerjs.com) is used.
+// It is shared by many games and can be slow, busy or blocked on some networks. If room codes do not appear,
+// run your own PeerJS server (free hosts like Render work) and fill this in, for example:
+//   { host: 'your-peer-server.onrender.com', port: 443, path: '/', secure: true }
+const PEER_SERVER = { host: '', port: 443, path: '/', secure: true };
+const ROOM_TIMEOUT_MS = 25000;   // how long to wait for the room server before telling the player (a sleeping free server can take ~30s to wake)
+
+const PEER_OPTIONS = Object.assign({
   debug: 1,
   config: {
     iceServers: [
@@ -94,7 +101,18 @@ const PEER_OPTIONS = {
       }
     ]
   }
-};
+}, PEER_SERVER.host ? { host: PEER_SERVER.host, port: PEER_SERVER.port, path: PEER_SERVER.path, secure: PEER_SERVER.secure } : {});
+
+// Friendly text for the errors PeerJS reports
+function friendlyPeerError(err) {
+  const t = err && err.type;
+  if (t === 'peer-unavailable') return 'Room not found. Check the code and that the host is still online.';
+  if (t === 'network' || t === 'server-error' || t === 'socket-error' || t === 'socket-closed' ||
+      /lost connection|could not connect/i.test((err && err.message) || '')) {
+    return 'Could not reach the room server. Check your internet connection and try again.';
+  }
+  return (err && err.message) || 'Failed to connect to room';
+}
 
 const netEvents = {
   onRoomCreated: null,
@@ -214,8 +232,21 @@ function startHosting(name) {
   const fullId = PREFIX + roomCode;
 
   peer = new Peer(fullId, PEER_OPTIONS);
+  const thisPeer = peer;
+  let opened = false, failed = false;
+  const fail = (msg) => {
+    if (failed || opened || peer !== thisPeer) return;
+    failed = true;
+    clearTimeout(waitTimer);
+    destroyPeer();
+    if (netEvents.onError) netEvents.onError(msg);
+  };
+  // If the server never answers, say so instead of leaving the code blank
+  const waitTimer = setTimeout(() => fail('Could not reach the room server. Check your internet connection and try again.'), ROOM_TIMEOUT_MS);
 
   peer.on('open', (id) => {
+    opened = true;
+    clearTimeout(waitTimer);
     myPeerId = id;
     if (netEvents.onRoomCreated) netEvents.onRoomCreated(roomCode);
     emitLobbyUpdate();
@@ -239,11 +270,13 @@ function startHosting(name) {
       startHosting(displayName);
       return;
     }
-    if (netEvents.onError) netEvents.onError(err.message || String(err));
+    if (!opened) { fail(friendlyPeerError(err)); return; }
+    if (netEvents.onError) netEvents.onError(friendlyPeerError(err));
   });
 
   peer.on('disconnected', () => {
-    if (peer && !peer.destroyed) {
+    // Only try to reconnect a room that was already working; a room that never opened is reported once above
+    if (opened && peer && !peer.destroyed) {
       try { peer.reconnect(); } catch (_) {}
     }
   });
@@ -333,9 +366,7 @@ function joinRoom(code, name) {
 
   peer.on('error', (err) => {
     console.error('PeerJS Client Error:', err);
-    const msg = err.type === 'peer-unavailable'
-      ? 'Room not found. Check the code and that the host is still online.'
-      : (err.message || 'Failed to connect to room');
+    const msg = friendlyPeerError(err);
     if (netEvents.onError) netEvents.onError(msg);
     if (netEvents.onConnectionLost) netEvents.onConnectionLost(msg);
   });
@@ -356,7 +387,56 @@ function goLocal() {
   netMode = 'local';
 }
 
+// ---- Connection check (shown under Host / Join so players can see what is wrong) ----
+const BUILD_ID = 'net-2026-12-13b';
+
+function testRoomServer(timeoutMs) {
+  return new Promise((resolve) => {
+    const host = PEER_SERVER.host || '0.peerjs.com';
+    const port = PEER_SERVER.host ? PEER_SERVER.port : 443;
+    const secure = PEER_SERVER.host ? PEER_SERVER.secure : true;
+    const path = (PEER_SERVER.host ? PEER_SERVER.path : '/') ;
+    const url = (secure ? 'wss://' : 'ws://') + host + ':' + port + path.replace(/\/?$/, '/') +
+      'peerjs?key=peerjs&id=qc-test-' + Math.random().toString(36).slice(2, 8) + '&token=' + Math.random().toString(36).slice(2, 8);
+    const t0 = performance.now();
+    let done = false, ws;
+    const finish = (ok, why) => { if (done) return; done = true; try { ws && ws.close(); } catch (_) {} resolve({ host, ok, ms: Math.round(performance.now() - t0), why }); };
+    try { ws = new WebSocket(url); } catch (e) { finish(false, 'blocked'); return; }
+    ws.onmessage = () => finish(true);        // the server greets us with an OPEN message
+    ws.onopen = () => setTimeout(() => finish(true), 800);
+    ws.onerror = () => finish(false, 'unreachable');
+    ws.onclose = () => finish(false, 'closed');
+    setTimeout(() => finish(false, 'timeout'), timeoutMs || 8000);
+  });
+}
+
+function testRelay(timeoutMs) {
+  return new Promise((resolve) => {
+    const found = { srflx: false, relay: false };
+    let pc, done = false;
+    const finish = () => { if (done) return; done = true; try { pc && pc.close(); } catch (_) {} resolve(found); };
+    try {
+      pc = new RTCPeerConnection({ iceServers: PEER_OPTIONS.config.iceServers });
+      pc.createDataChannel('t');
+      pc.onicecandidate = (e) => {
+        if (!e.candidate) { finish(); return; }
+        const m = / typ (\w+)/.exec(e.candidate.candidate);
+        if (m && m[1] === 'srflx') found.srflx = true;
+        if (m && m[1] === 'relay') found.relay = true;
+      };
+      pc.createOffer().then((o) => pc.setLocalDescription(o)).catch(finish);
+    } catch (e) { finish(); return; }
+    setTimeout(finish, timeoutMs || 6000);
+  });
+}
+
+async function diagnose() {
+  const [server, ice] = await Promise.all([testRoomServer(8000), testRelay(6000)]);
+  return { build: BUILD_ID, server, ice };
+}
+
 window.Network = {
+  diagnose,
   startHosting,
   joinRoom,
   broadcastState,

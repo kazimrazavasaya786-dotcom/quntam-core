@@ -3104,3 +3104,10 @@ body.fx3d #btn-start-game {
   z-index: 20;
   box-shadow: 0 0 0 0.5rem rgba(8, 11, 18, 0.9), 0 0 24px rgba(0, 229, 255, 0.35);
 }
+
+
+/* Connection check under Host / Join */
+.net-status {
+  margin: 0.6rem auto 0; max-width: 28rem; font-size: 0.78rem; line-height: 1.35;
+  text-align: center; color: var(--text-secondary, #9fb3c8);
+}
