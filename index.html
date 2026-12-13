@@ -9,6 +9,10 @@
 </head>
 <body>
 
+  <!-- 3D layers (Three.js). Background reactor + foreground plasma tubes -->
+  <canvas id="bg3d" aria-hidden="true"></canvas>
+  <canvas id="stage3d" aria-hidden="true"></canvas>
+
   <!-- Audio Toggle Button -->
   <button id="audio-toggle-btn" class="audio-toggle-btn" title="Toggle Sound">
     <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="audio-icon-on"><path d="M11 5L6 9H2v6h4l5 4V5z"></path><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
@@ -18,7 +22,7 @@
     <header>
       <h1>Quantum Core</h1>
       <div class="subtitle">Stability Arena &bull; Game of Rationality</div>
-      <button id="btn-protocols" class="btn btn-secondary btn-protocols">View Protocols</button>
+      <p class="hero-tag">Everyone secretly picks a number from 0 to 100. Land closest to 80% of the average and you survive the round.</p>
     </header>
 
     <!-- 1. SETUP SCREEN -->
@@ -27,11 +31,15 @@
         <h3>Game Mode</h3>
         <div class="setup-row mode-buttons">
           <button id="btn-mode-local" class="btn">Local Play</button>
-          <button id="btn-mode-host" class="btn btn-secondary">Host Online</button>
-          <button id="btn-mode-join" class="btn btn-secondary">Join Online</button>
+          <button id="btn-mode-friends" class="btn btn-secondary">Play with Friends</button>
+          <button id="btn-mode-online" class="btn btn-secondary">Play Online</button>
+        </div>
+        <div id="friends-options" class="setup-row mode-buttons friends-options" style="display: none;">
+          <button id="btn-mode-host" class="btn btn-secondary">Host a Room</button>
+          <button id="btn-mode-join" class="btn btn-secondary">Join a Room</button>
         </div>
         <p class="mode-hint">
-          Online: share a room code with friends — everyone picks a secret number each round.
+          Friends: share a room code. Online: get matched with other players and play for coins.
         </p>
       </div>
       
@@ -69,67 +77,82 @@
       </div>
 
       <!-- STANDARD SETUP (Hidden if joining) -->
+      <div id="online-queue-section" class="setup-section" style="display: none; text-align: center;">
+        <h3>Play Online</h3>
+        <div id="queue-info" class="queue-info">
+          <p><strong>Entry fee:</strong> 25 coins, taken only when the match starts.</p>
+          <p><strong>Winner gets back:</strong> 50 coins (3 players), 75 coins (4 players) or 100 coins (5 players).</p>
+          <p><strong>Net result:</strong> win +25 / +50 / +75, lose &minus;25. No other coins are earned in online matches.</p>
+          <p>A match needs at least 3 players. Leaving a match forfeits your entry fee.</p>
+          <p>Your coins: <strong id="queue-balance" class="queue-gold">0</strong></p>
+        </div>
+        <button type="button" id="btn-find-match" class="btn btn-center">Find Match</button>
+        <div id="queue-live" style="display: none;">
+          <div id="queue-status" class="queue-status">Searching for players...</div>
+          <div class="queue-count"><strong id="queue-count">1</strong> / 5 players</div>
+          <div id="queue-names" class="queue-names"></div>
+          <div class="queue-bar"><div id="queue-bar-fill"></div></div>
+          <div id="queue-timer" class="queue-timer">60s left to find a match</div>
+          <button type="button" id="btn-cancel-queue" class="btn btn-secondary btn-center">Cancel</button>
+        </div>
+        <div id="queue-result" class="queue-result" aria-live="polite"></div>
+      </div>
+
       <div id="standard-setup-sections">
         <div class="setup-section">
-        <h3>1. Network Dimensions</h3>
+        <h3>1. Players</h3>
         <div class="setup-row nodes-count-row">
-          <span class="node-label nodes-count-label">Active Nodes</span>
+          <span class="node-label nodes-count-label">Number of Players</span>
           <div class="nodes-count-buttons">
-            <button type="button" id="btn-nodes-3" class="btn btn-secondary btn-nodes" aria-pressed="false">3 Nodes</button>
-            <button type="button" id="btn-nodes-4" class="btn btn-secondary btn-nodes" aria-pressed="false">4 Nodes</button>
-            <button type="button" id="btn-nodes-5" class="btn btn-nodes" aria-pressed="true">5 Nodes</button>
+            <button type="button" id="btn-nodes-3" class="btn btn-secondary btn-nodes" aria-pressed="false">3 Players</button>
+            <button type="button" id="btn-nodes-4" class="btn btn-secondary btn-nodes" aria-pressed="false">4 Players</button>
+            <button type="button" id="btn-nodes-5" class="btn btn-nodes" aria-pressed="true">5 Players</button>
+          </div>
+        </div>
+        <div class="setup-row nodes-count-row" id="ai-level-row">
+          <span class="node-label nodes-count-label">AI Difficulty</span>
+          <div class="nodes-count-buttons">
+            <button type="button" id="btn-ai-easy" class="btn btn-secondary btn-nodes" aria-pressed="false">Easy</button>
+            <button type="button" id="btn-ai-medium" class="btn btn-nodes" aria-pressed="true">Medium</button>
+            <button type="button" id="btn-ai-hard" class="btn btn-secondary btn-nodes" aria-pressed="false">Hard</button>
           </div>
         </div>
       </div>
 
       <div class="setup-section">
-        <h3>2. Node Registry</h3>
+        <h3>2. Player Setup</h3>
         <div id="node-config-list" class="node-config-list">
           <!-- JS will populate rows for players here -->
         </div>
       </div>
 
-      <div class="setup-section elimination-rules-section">
+      <div class="setup-section elimination-rules-section" hidden style="display: none;">
         <h3>3. Add Elimination Rules From Start</h3>
         <p class="setup-hint">Choose which elimination protocols activate from Round 1. Unmarked rules are added automatically when a node is eliminated.</p>
         <button type="button" id="btn-elimination-rules" class="btn btn-secondary btn-setup-panel">Add Elimination Rules From Start</button>
         <p id="elimination-rules-summary" class="elimination-rules-summary">No rules selected — all added on elimination</p>
       </div>
 
-      <!-- Node Archives (Local Profiles) -->
-      <div class="setup-section archives-section" id="archives-section">
-        <h3>Node Archives (Local Profiles)</h3>
-        <div id="archives-list" class="archives-list">
-          <!-- Populated dynamically by JS -->
-        </div>
-      </div>
       </div> <!-- End standard-setup-sections -->
 
       <button id="btn-start-game" class="btn btn-center">
-        Begin Inputs
+        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+        Initialize Sequence
       </button>
-    </div>
-
-    <div id="character-select-screen" class="turn-overlay" style="display: none; z-index: 220;">
-      <div class="glass-panel character-select-panel">
-        <div class="turn-instruction">CHOOSE CHARACTER</div>
-        <div class="turn-player-name" id="character-select-name">Node 1</div>
-        <p class="pass-device-prompt" id="character-select-prompt">Pick who stands in your tube. The match starts after you choose.</p>
-        <div id="character-select-options" class="character-select-options"></div>
-      </div>
     </div>
 
     <!-- 2. SECRET TURN OVERLAY -->
     <div id="turn-screen" class="turn-overlay" style="display: none;">
       <div class="glass-panel turn-input-card">
-        <div class="turn-instruction">NODE INPUT CONFIGURATION</div>
-        <div class="turn-player-name" id="turn-player-name">Node 1</div>
+        <div class="turn-instruction">SECRET NUMBER</div>
+        <div class="turn-player-name" id="turn-player-name">Player</div>
         <p class="pass-device-prompt" id="turn-prompt">
-          Please pass control to this administrator. Ensure all other administrators cannot view the input console.
+          Pass the device to this player. Make sure nobody else can see the screen.
         </p>
         <button id="btn-access-confirm" class="btn">Access Terminal</button>
         
         <div id="turn-input-controls" style="display: none; animation: fadeIn 0.3s ease-out;">
+          <p class="turn-mult" id="turn-mult"></p>
           <div class="slider-container">
             <div class="slider-value-wrapper">
               <button type="button" id="btn-slider-minus" class="btn-slider-adj" title="Decrease Value">-</button>
@@ -195,7 +218,7 @@
             </div>
             
             <p id="arena-instructions" class="arena-instructions">
-              Lock a secret value for each living node.
+              Initialize choices. Turn inputs required.
             </p>
 
             <div class="arena-action-row">
@@ -260,42 +283,47 @@
     </div>
   </div>
 
-  <!-- SYSTEM PROTOCOLS MODAL -->
+  <!-- NAME GATE (first screen) -->
+  <div id="name-gate" class="turn-overlay name-gate" style="display: none; z-index: 250;">
+    <div class="glass-panel name-gate-card">
+      <div class="turn-instruction">WELCOME</div>
+      <h2 class="name-gate-title">What should we call you?</h2>
+      <input type="text" id="player-name-input" maxlength="20" placeholder="Enter your name" autocomplete="off">
+      <div id="name-gate-error" class="name-gate-error" aria-live="polite"></div>
+      <button type="button" id="btn-name-continue" class="btn btn-center">Continue</button>
+    </div>
+  </div>
+
+  <!-- HOW TO PLAY POPUP (shown after the name is entered) -->
   <div id="protocols-modal" class="turn-overlay protocols-modal" style="display: none; z-index: 200;">
     <div class="glass-panel protocols-panel">
-      <div class="turn-instruction protocols-title">SYSTEM STABILITY PROTOCOLS</div>
-      
+      <div class="turn-instruction protocols-title">HOW TO PLAY</div>
+
       <div class="protocols-body">
         <div>
-          <strong style="color: var(--text-primary);">Core Objective:</strong> Be the last Node surviving. All nodes begin with <strong style="color: var(--accent-green);">0 Stability</strong>. Losing a round decreases stability by 1. Reaching <strong style="color: var(--accent-red);">-10 Stability</strong> triggers a Core Meltdown (elimination).
+          <strong style="color: var(--text-primary);">Goal:</strong> Be the last player standing. Everyone starts at <strong style="color: var(--accent-green);">0 stability</strong>. Lose a round and you drop by 1. Reach <strong style="color: var(--accent-orange);">-10</strong> and you melt down and are out.
         </div>
-        
+
         <div>
-          <strong style="color: var(--text-primary);">The Round Cycle:</strong>
+          <strong style="color: var(--text-primary);">Every round:</strong>
           <ol style="margin-left: 1.5rem; margin-top: 0.3rem; display: flex; flex-direction: column; gap: 0.3rem;">
-            <li>All active nodes secretly select a value between <strong style="color: var(--accent-cyan);">0 and 100</strong>.</li>
-            <li>The system calculates the average of all submissions.</li>
-            <li>The average is scaled by a multiplier (default <strong style="color: var(--accent-cyan);">0.8</strong>) to determine the target value. If Flux Scale Factor is online, that multiplier is re-rolled each round as a one-decimal value from <strong style="color: var(--accent-orange);">0.5 to 1.5</strong> (e.g. 0.7, 1.1, 1.2, 1.3) and announced before inputs lock.</li>
-            <li>The node closest to the target wins and suffers <strong style="color: var(--accent-green);">0 penalty</strong>. All other nodes lose 1 stability.</li>
+            <li>Press <strong style="color: var(--accent-cyan);">Begin Inputs</strong>. Each player secretly picks a number from <strong style="color: var(--accent-cyan);">0 to 100</strong>.</li>
+            <li>The game works out the average of all picks.</li>
+            <li>It takes <strong style="color: var(--accent-cyan);">20% off that average</strong> (average &times; 0.8). That is the target. If every player ever picks 5 or lower, the multiplier switches to a random value from &times;1.1 to &times;1.5 each round. If every player then picks 95 or higher, it goes back to &times;0.8. This can repeat all match, and a popup announces the multiplier before each round.</li>
+            <li>The player closest to the target wins the round and loses nothing. Everyone else loses 1 stability.</li>
           </ol>
         </div>
 
         <div>
-          <strong style="color: var(--text-primary);">Custom Protocol Modules:</strong>
-          <ul style="margin-left: 1.5rem; margin-top: 0.3rem; display: flex; flex-direction: column; gap: 0.4rem; list-style-type: square;">
-            <li><strong style="color: var(--accent-orange);">Disqualification Override:</strong> If 2 or more active nodes choose the exact same value, they are disqualified, suffer -1 penalty, and their numbers are ignored in calculations. (Enabled at setup, on elimination, or automatically with Flux Scale Factor).</li>
-            <li><strong style="color: var(--accent-orange);">Precision Spike:</strong> If a node hits the target value precisely, the winner loses 0, but all other nodes suffer double penalty (-2 stability). (Active at &le; 3 nodes).</li>
-            <li><strong style="color: var(--accent-orange);">Zero-One Override:</strong> In 1v1 mode, if one node chooses 0 and the other chooses 100, the node choosing 100 overrides all calculations and wins the round. (Active at 2 nodes).</li>
-          </ul>
+          <strong style="color: var(--text-primary);">The trick:</strong> You have to read other minds. Do not pick the number you expect the average to be. Work out what the others will pick, then go <strong style="color: var(--accent-orange);">20% lower than that</strong> (if the multiplier changes later, adjust to match; at &times;1.1 to &times;1.5 the target is higher than the average). But everyone is thinking the same thing, so the numbers keep sinking. Ask yourself how many steps deep the others are thinking, and stay one step ahead.
         </div>
 
         <div>
-          <strong style="color: var(--text-primary);">Adaptive Protocol Engine:</strong>
-          An onboard director watches for solved metas (for example everyone locking into 1–15). When play becomes predictable, it can invent <strong style="color: var(--accent-orange);">Flux Scale Factor</strong> — a one-decimal 0.5–1.5 target multiplier (e.g. 0.7, 1.1, 1.2) announced each round. Classic elimination protocols are added only when a node is eliminated (or selected at setup).
+          <strong style="color: var(--text-primary);">Coins:</strong> Earn coins every round and match, then spend them in the Shop.
         </div>
       </div>
 
-      <button id="btn-close-protocols" class="btn btn-center">Close Console</button>
+      <button id="btn-close-protocols" class="btn btn-center">Got it, let's play</button>
     </div>
   </div>
 
@@ -316,7 +344,7 @@
           <span class="rule-checkbox" aria-hidden="true"></span>
           <div class="rule-info">
             <div class="rule-name">Disqualification Protocol</div>
-            <div class="rule-desc">If multiple nodes select the exact same value, they are immediately disqualified and receive a stability penalty. Also activates automatically with Flux Scale Factor.</div>
+            <div class="rule-desc">If multiple nodes select the exact same value, they are immediately disqualified and receive a stability penalty. Active when 4 or fewer nodes remain.</div>
           </div>
         </label>
 
@@ -343,6 +371,31 @@
     </div>
   </div>
 
+  <!-- ROUND EXPLAINER (first match, rounds 1-3) -->
+  <div id="round-explainer-modal" class="turn-overlay explainer-modal" style="display: none; z-index: 205;">
+    <div class="glass-panel explainer-card">
+      <div class="turn-instruction" id="explainer-title">ROUND 1 RESULT</div>
+      <div class="explainer-lines">
+        <p>The average is <strong id="ex-average">--</strong>.</p>
+        <p>After multiplying by <strong id="ex-mult">0.8</strong> (which means taking <strong id="ex-pct">80%</strong> of the average), the target is <strong id="ex-target">--</strong>.</p>
+        <p id="ex-winner-line"></p>
+      </div>
+      <p class="explainer-note">This guide only appears in your first game, for the first 3 rounds.</p>
+      <button type="button" id="btn-close-explainer" class="btn btn-center">Continue</button>
+    </div>
+  </div>
+
+  <!-- ROUND MULTIPLIER POPUP -->
+  <div id="multiplier-popup" class="turn-overlay rule-notice-modal" style="display: none; z-index: 215;">
+    <div class="glass-panel rule-notice-panel multiplier-popup-panel">
+      <div class="rule-notice-badge" id="multiplier-popup-round">ROUND 1</div>
+      <div class="turn-instruction rule-notice-title">New Multiplier</div>
+      <div class="multiplier-popup-value" id="multiplier-popup-value">×0.8</div>
+      <p class="rule-notice-desc" id="multiplier-popup-desc"></p>
+      <button type="button" id="btn-ack-multiplier" class="btn btn-center">Got It</button>
+    </div>
+  </div>
+
   <!-- ELIMINATION RULE NOTICE -->
   <div id="rule-notice-modal" class="turn-overlay rule-notice-modal" style="display: none; z-index: 210;">
     <div class="glass-panel rule-notice-panel">
@@ -354,9 +407,15 @@
     </div>
   </div>
 
-  <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+  <script src="libs/peerjs.min.js"></script>
   <script src="audio.js"></script>
   <script src="network.js"></script>
   <script src="script.js"></script>
+  <script src="libs/supabase.js"></script>
+  <script src="server.js"></script>
+  <script src="coins.js"></script>
+  <script src="online.js"></script>
+  <script src="libs/three.min.js"></script>
+  <script src="arena3d.js"></script>
 </body>
 </html>

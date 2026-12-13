@@ -22,7 +22,7 @@ class QuantumAudio {
     if (!this.ctx) return;
     
     // Resume context if suspended (browser security policy)
-    if (this.ctx.state === 'suspended') {
+    if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) {
       this.ctx.resume();
     }
 
@@ -47,7 +47,7 @@ class QuantumAudio {
   playWarning() {
     this.init();
     if (!this.ctx) return;
-    if (this.ctx.state === 'suspended') this.ctx.resume();
+    if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
 
     const osc1 = this.ctx.createOscillator();
     const osc2 = this.ctx.createOscillator();
@@ -83,7 +83,7 @@ class QuantumAudio {
   playClank() {
     this.init();
     if (!this.ctx) return;
-    if (this.ctx.state === 'suspended') this.ctx.resume();
+    if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
 
     const osc = this.ctx.createOscillator();
     const noise = this.createNoiseBuffer();
@@ -125,7 +125,7 @@ class QuantumAudio {
   playSizzle() {
     this.init();
     if (!this.ctx) return;
-    if (this.ctx.state === 'suspended') this.ctx.resume();
+    if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
 
     const noise = this.createNoiseBuffer();
     if (!noise) return;
@@ -180,7 +180,7 @@ class QuantumAudio {
   playTick() {
     this.init();
     if (!this.ctx) return;
-    if (this.ctx.state === 'suspended') this.ctx.resume();
+    if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
 
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
@@ -202,7 +202,7 @@ class QuantumAudio {
   playMeltdown() {
     this.init();
     if (!this.ctx) return;
-    if (this.ctx.state === 'suspended') this.ctx.resume();
+    if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
 
     const duration = 1.5;
     const osc = this.ctx.createOscillator();
@@ -250,7 +250,7 @@ class QuantumAudio {
   playHeartbeat() {
     this.init();
     if (!this.ctx) return;
-    if (this.ctx.state === 'suspended') this.ctx.resume();
+    if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
 
     const now = this.ctx.currentTime;
     [0, 0.18].forEach((offset, i) => {
@@ -273,7 +273,7 @@ class QuantumAudio {
   playFinalRoundStinger() {
     this.init();
     if (!this.ctx) return;
-    if (this.ctx.state === 'suspended') this.ctx.resume();
+    if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
 
     const now = this.ctx.currentTime;
     const osc1 = this.ctx.createOscillator();
@@ -327,7 +327,7 @@ class QuantumAudio {
   startTensionMusic() {
     this.init();
     if (!this.ctx) return;
-    if (this.ctx.state === 'suspended') this.ctx.resume();
+    if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
 
     if (this._tensionPlaying && this._musicMaster) return;
 
@@ -365,7 +365,7 @@ class QuantumAudio {
 
     this._musicResumeWatch = setInterval(() => {
       if (this._musicGen !== gen || !this._tensionPlaying) return;
-      if (this.ctx && this.ctx.state === 'suspended') this.ctx.resume();
+      if (this.ctx && (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
     }, 1000);
   }
 
@@ -601,7 +601,170 @@ class QuantumAudio {
     this._musicComp = null;
     this._musicOut = null;
   }
+
+  /* ------------------------------------------------------------------
+     Menu ambient: a very quiet, slow pad (Am - F - C - G) that only plays
+     on the setup/menu screen. Everything is synthesized, no audio files.
+     ------------------------------------------------------------------ */
+  startMenuAmbient() {
+    return; // homepage music removed
+    this.init();
+    if (!this.ctx || this._amb) return;
+    if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
+
+    const ctx = this.ctx;
+    const now = ctx.currentTime;
+    const sess = { master: ctx.createGain(), filter: ctx.createBiquadFilter(), lfo: ctx.createOscillator(), lfoGain: ctx.createGain(), oscs: [], timer: null, step: 0, dead: false };
+    this._amb = sess;
+
+    sess.master.gain.setValueAtTime(0.0001, now);
+    sess.master.gain.exponentialRampToValueAtTime(0.05, now + 4);   // quiet: below the click sounds
+    sess.filter.type = 'lowpass';
+    sess.filter.frequency.setValueAtTime(900, now);
+    sess.filter.Q.setValueAtTime(0.4, now);
+    sess.lfo.type = 'sine';
+    sess.lfo.frequency.setValueAtTime(0.07, now);                   // slow breathing of the filter
+    sess.lfoGain.gain.setValueAtTime(260, now);
+    sess.lfo.connect(sess.lfoGain);
+    sess.lfoGain.connect(sess.filter.frequency);
+    sess.lfo.start(now);
+    sess.filter.connect(sess.master);
+    sess.master.connect(ctx.destination);
+
+    const chords = [
+      [110.00, 164.81, 220.00, 261.63],   // Am
+      [87.31, 130.81, 174.61, 261.63],    // F
+      [130.81, 196.00, 261.63, 329.63],   // C
+      [98.00, 146.83, 196.00, 246.94]     // G
+    ];
+    const CHORD_LEN = 8;                                              // seconds per chord
+
+    const playChord = () => {
+      if (sess.dead || this._amb !== sess) return;
+      const t = ctx.currentTime;
+      const notes = chords[sess.step % chords.length];
+      sess.step++;
+      notes.forEach((f, i) => {
+        [-4, 4].forEach((cents) => {                                  // two slightly detuned voices per note = soft chorus
+          const osc = ctx.createOscillator();
+          const g = ctx.createGain();
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(f, t);
+          osc.detune.setValueAtTime(cents, t);
+          const peak = 0.16 / (1 + i * 0.25);
+          g.gain.setValueAtTime(0.0001, t);
+          g.gain.exponentialRampToValueAtTime(peak, t + 3);
+          g.gain.setValueAtTime(peak, t + CHORD_LEN - 0.5);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + CHORD_LEN + 3);
+          osc.connect(g); g.connect(sess.filter);
+          osc.start(t);
+          osc.stop(t + CHORD_LEN + 3.2);
+          sess.oscs.push(osc);
+          osc.onended = () => { const k = sess.oscs.indexOf(osc); if (k >= 0) sess.oscs.splice(k, 1); try { g.disconnect(); } catch (_) {} };
+        });
+      });
+      sess.timer = setTimeout(playChord, CHORD_LEN * 1000);
+    };
+    playChord();
+
+    if (!this._ambVisBound) {                                          // pause while the tab is hidden
+      this._ambVisBound = true;
+      document.addEventListener('visibilitychange', () => {
+        if (!this.ctx || !this._amb) return;
+        if (document.hidden) { try { this.ctx.suspend(); } catch (_) {} }
+        else { try { this.ctx.resume(); } catch (_) {} }
+      });
+    }
+  }
+
+  stopMenuAmbient() {
+    const sess = this._amb;
+    if (!sess) return;
+    this._amb = null;
+    sess.dead = true;
+    clearTimeout(sess.timer);
+    const ctx = this.ctx;
+    if (!ctx) return;
+    const now = ctx.currentTime;
+    try {
+      sess.master.gain.cancelScheduledValues(now);
+      sess.master.gain.setValueAtTime(Math.max(0.0001, sess.master.gain.value || 0.0001), now);
+      sess.master.gain.exponentialRampToValueAtTime(0.0001, now + 1);
+    } catch (_) {}
+    setTimeout(() => {
+      sess.oscs.slice().forEach((o) => { try { o.stop(); } catch (_) {} });
+      try { sess.lfo.stop(); } catch (_) {}
+      try { sess.master.disconnect(); sess.filter.disconnect(); } catch (_) {}
+    }, 1200);
+  }
+
+  /* ------------------------------------------------------------------
+     End-of-match jingles (short, synthesized)
+     ------------------------------------------------------------------ */
+  _jingleNote(freq, start, dur, type, peak, dest) {
+    const ctx = this.ctx;
+    const t = ctx.currentTime + start;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(freq, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(peak, t + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    osc.connect(g); g.connect(dest);
+    osc.start(t);
+    osc.stop(t + dur + 0.05);
+  }
+
+  // Bright rising arpeggio ending on a soft major chord
+  playVictoryJingle() {
+    this.init();
+    if (!this.ctx) return;
+    if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
+    const out = this.ctx.createGain();
+    out.gain.value = 1;
+    out.connect(this.ctx.destination);
+    [523.25, 659.25, 783.99, 1046.50].forEach((f, i) => this._jingleNote(f, i * 0.14, 0.55, 'triangle', 0.08, out));
+    [523.25, 659.25, 783.99].forEach((f) => this._jingleNote(f, 0.58, 1.3, 'sine', 0.05, out));
+    this._jingleNote(2093.0, 0.58, 0.6, 'sine', 0.015, out);          // little sparkle
+    setTimeout(() => { try { out.disconnect(); } catch (_) {} }, 2300);
+  }
+
+  // Slow, soft falling phrase in a minor key
+  playDefeatJingle() {
+    this.init();
+    if (!this.ctx) return;
+    if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
+    const out = this.ctx.createGain();
+    out.gain.value = 1;
+    const lp = this.ctx.createBiquadFilter();
+    lp.type = 'lowpass'; lp.frequency.value = 1100;
+    out.connect(lp); lp.connect(this.ctx.destination);
+    [[329.63, 0], [293.66, 0.3], [261.63, 0.6]].forEach(([f, st]) => this._jingleNote(f, st, 0.6, 'triangle', 0.09, out));
+    this._jingleNote(220.00, 0.95, 1.6, 'triangle', 0.09, out);
+    this._jingleNote(110.00, 0.95, 1.8, 'sine', 0.06, out);
+    setTimeout(() => { try { out.disconnect(); lp.disconnect(); } catch (_) {} }, 2900);
+  }
 }
 
 // Export a single instance to be used everywhere
 window.quantumAudio = new QuantumAudio();
+
+// Bring the sound back after the phone interrupts it (call, app switch, lock screen).
+// iOS only lets audio restart from a real tap, so we listen for the next touch, click or key.
+(function () {
+  function reviveAudio() {
+    const ctx = window.quantumAudio && window.quantumAudio.ctx;
+    if (!ctx || ctx.state === 'running' || ctx.state === 'closed') return;
+    try {
+      const r = ctx.resume();
+      if (r && typeof r.catch === 'function') r.catch(() => {});
+    } catch (_) {}
+  }
+  ['touchend', 'pointerup', 'click', 'keydown'].forEach((evt) => {
+    document.addEventListener(evt, reviveAudio, { passive: true, capture: true });
+  });
+  // Also try right when the player comes back (works on Android and desktop)
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) reviveAudio(); });
+  window.addEventListener('pageshow', reviveAudio);
+})();

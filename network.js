@@ -23,6 +23,53 @@ function getProfileTheme(name) {
 
 const PREFIX = 'QCORE-';
 
+// Simple player-name filter (basic list, not exhaustive). Blocks common bad words,
+// including tricks like f*ck, sh1t or fuuuck. Names are checked when typed and again
+// when received from other players, so a changed client can't slip one through.
+const QCNames = (function () {
+  const LEET = { '0': 'o', '1': 'i', '3': 'e', '4': 'a', '5': 's', '7': 't', '8': 'b', '@': 'a', '$': 's', '!': 'i', '|': 'i', '+': 't' };
+  const collapse = (s) => s.replace(/(.)\1+/g, '$1');
+  // Blocked anywhere inside the name (distinctive words only)
+  const INSIDE = ['fuck', 'shit', 'bitch', 'cunt', 'asshole', 'bastard', 'whore', 'slut', 'nigger', 'nigga',
+    'faggot', 'retard', 'hitler', 'nazi', 'porn', 'pussy', 'rapist', 'jizz', 'cumshot', 'wanker', 'twat', 'bollock',
+    'fck', 'fuk', 'btch']
+    .map(collapse);
+  // Blocked only as a whole word (short words that appear inside normal names)
+  const WHOLE = ['ass', 'dick', 'cock', 'cum', 'sex', 'anal', 'fag', 'tit', 'tits', 'rape', 'piss', 'kys', 'kkk', 'penis', 'vagina']
+    .map(collapse);
+
+  // Real words that contain a blocked word by accident
+  const ALLOW = ['scunthorpe', 'shiitake'].map(collapse);
+
+  function prep(name) {
+    let s = String(name || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    return s.replace(/[0-9@$!|+]/g, (c) => LEET[c] || c);
+  }
+
+  function isBlocked(name) {
+    const s = prep(name);
+    let squashed = collapse(s.replace(/[^a-z]/g, ''));
+    ALLOW.forEach((w) => { squashed = squashed.split(w).join(''); });
+    if (WHOLE.includes(squashed)) return true;   // e.g. "a s s"
+    if (INSIDE.some((w) => squashed.includes(w))) return true;
+    const tokens = s.split(/[^a-z]+/).filter(Boolean).map(collapse);
+    return tokens.some((t) => WHOLE.includes(t));
+  }
+
+  // Tidy a name (no control characters, single spaces, max 20). Blocked names become the fallback.
+  function clean(name, fallback) {
+    const n = String(name || '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 20);
+    if (!n || isBlocked(n)) return fallback || 'Player';
+    return n;
+  }
+
+  return { isBlocked, clean };
+})();
+
+// Play Online (random matchmaking) needs 3+ players searching at the same time.
+// Switched off while the player count is small. Set to true to bring the button back.
+const ONLINE_QUEUE_ENABLED = false;
+
 const PEER_OPTIONS = {
   debug: 1,
   config: {
@@ -120,7 +167,7 @@ function wireClientConnection(conn) {
 
     if (data.type === 'HELLO') {
       const existing = clientConns.find(c => c.peerId === conn.peer);
-      const name = (data.name && String(data.name).trim()) || 'Remote Node';
+      const name = QCNames.clean(data.name, 'Remote Node');
       const theme = data.theme || 'green';
       if (existing) {
         existing.name = name;
@@ -219,7 +266,7 @@ function broadcastAbort() {
 function joinRoom(code, name) {
   destroyPeer();
   netMode = 'client';
-  displayName = (name && String(name).trim()) || 'Remote Node';
+  displayName = QCNames.clean(name, 'Remote Node');
   roomCode = String(code || '').trim().toUpperCase();
   if (roomCode.length < 4) {
     if (netEvents.onError) netEvents.onError('Enter a valid 4-letter room code');
@@ -324,6 +371,6 @@ window.Network = {
   getLobby: () => (netMode === 'host' ? getLobbySnapshot() : []),
   getDisplayName: () => displayName,
   setDisplayName: (name) => {
-    displayName = (name && String(name).trim()) || displayName;
+    displayName = QCNames.clean(name, displayName);
   }
 };

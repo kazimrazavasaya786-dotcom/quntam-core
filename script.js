@@ -1,10 +1,66 @@
 // script.js - Core Game Engine for Quantum Core Stability Arena
 
+// In-game dialog: replaces alert / confirm / prompt, which browsers can block inside an embedded game window.
+// showDialog({ message, code, confirmText, cancelText, onConfirm, onCancel })
+//   - no cancelText: a single OK button (like alert)
+//   - cancelText: two buttons (like confirm)
+//   - code: shows a selected, read-only text field so the player can copy it (like prompt)
+function showDialog(opts) {
+  const old = document.getElementById('qc-dialog');
+  if (old) old.remove();
+  const o = opts || {};
+  const overlay = document.createElement('div');
+  overlay.id = 'qc-dialog';
+  overlay.className = 'qc-dialog-overlay';
+  overlay.setAttribute('role', 'dialog');
+  overlay.setAttribute('aria-modal', 'true');
+  const box = document.createElement('div');
+  box.className = 'qc-dialog';
+  const text = document.createElement('p');
+  text.textContent = o.message || '';
+  box.appendChild(text);
+  let field = null;
+  if (o.code) {
+    field = document.createElement('input');
+    field.type = 'text'; field.readOnly = true; field.value = o.code;
+    field.className = 'qc-dialog-code';
+    box.appendChild(field);
+  }
+  const row = document.createElement('div');
+  row.className = 'qc-dialog-buttons';
+  const close = (cb) => {
+    document.removeEventListener('keydown', onKey, true);
+    overlay.remove();
+    if (typeof cb === 'function') cb();
+  };
+  if (o.cancelText) {
+    const no = document.createElement('button');
+    no.className = 'btn btn-secondary'; no.textContent = o.cancelText;
+    no.addEventListener('click', () => close(o.onCancel));
+    row.appendChild(no);
+  }
+  const yes = document.createElement('button');
+  yes.className = 'btn'; yes.textContent = o.confirmText || 'OK';
+  yes.addEventListener('click', () => close(o.onConfirm));
+  row.appendChild(yes);
+  box.appendChild(row);
+  overlay.appendChild(box);
+  document.body.appendChild(overlay);
+  function onKey(e) {
+    if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); close(o.onConfirm); }
+    else if (e.key === 'Escape' && o.cancelText) { e.preventDefault(); e.stopPropagation(); close(o.onCancel); }
+  }
+  document.addEventListener('keydown', onKey, true);
+  if (field) { field.focus(); field.select(); } else { yes.focus(); }
+}
+
 // Global State
 let gameConfig = {
+  aiLevel: 'medium', // easy | medium | hard (chosen in local setup; online rooms always use hard)
   nodeCount: 5,
   players: [],
   rules: {
+    multiplier: false, // changing multiplier (added by the rule schedule)
     rule1: false, // Disqualification on duplicate values
     rule2: false, // Precision Target Spike (exact target match penalty for others)
     rule3: false  // 100 beats 0 in 1v1 shutdown
@@ -28,21 +84,28 @@ const RULE_DEFINITIONS = {
     name: 'Disqualification Protocol',
     shortTag: 'Disqual. Override',
     desc: 'If multiple nodes select the exact same value, they are immediately disqualified and receive a stability penalty.',
-    trigger: 'Active once enabled (setup, elimination, or together with Flux Scale Factor).',
+    trigger: 'Added when every player picks 5 or lower before round 8, at round 8 otherwise, or when a player is eliminated in a 4 or 5 player match that has not collapsed.',
     source: 'classic'
   },
   2: {
     name: 'Precision Target Spike',
     shortTag: 'Precision Spike',
     desc: 'If a node hits the target value precisely, all other nodes suffer double stability depletion (-2 points).',
-    trigger: 'Active when 3 or fewer nodes remain.',
+    trigger: 'Added only in 4 and 5 player matches where the numbers collapsed early, once players are eliminated. Never added in the final duel.',
     source: 'classic'
   },
   3: {
     name: 'Quantum Zero-One Override',
     shortTag: 'Zero-One Override',
     desc: 'In 1v1 shutdown mode, if one node chooses 0 and the other chooses 100, the node choosing 100 overrides all calculations and wins.',
-    trigger: 'Active when exactly 2 nodes remain.',
+    trigger: 'Active when exactly 2 players remain.',
+    source: 'classic'
+  },
+  multiplier: {
+    name: 'Shifting Multiplier',
+    shortTag: 'Shifting Mult',
+    desc: 'The target multiplier is now a random value from ×1.1 to ×1.5 each round (the target is higher than the average). A popup announces it before inputs open.',
+    trigger: 'Switches on whenever every player picks 5 or lower. When every player picks 95 or higher it returns to ×0.8. This repeats all match.',
     source: 'classic'
   }
 };
@@ -52,51 +115,76 @@ const RULE_DEFINITIONS = {
  * when players settle into a predictable meta (e.g. everyone guessing 1–15).
  */
 const ADAPTIVE_RULE_POOL = {
-  flux_multiplier: {
-    id: 'flux_multiplier',
-    name: 'Flux Scale Factor',
-    shortTag: 'Flux Mult',
-    desc: 'Each round the target multiplier is re-rolled as a one-decimal factor from 0.5 to 1.5 (e.g. 0.7, 1.1, 1.2, 1.3) instead of the fixed ×0.8. The new multiplier is announced before inputs lock.',
-    trigger: 'Adaptive Engine — active while this protocol remains online; new factor every round.',
+  floor_ban: {
+    id: 'floor_ban',
+    name: 'Sub-Floor Quarantine',
+    shortTag: 'Floor Ban',
+    desc: 'Values at or below 10 are invalid and immediately disqualified. Breaks the ultra-low guessing meta.',
+    trigger: 'Adaptive Engine — active while this protocol remains online.',
     tags: ['low_meta', 'cluster'],
-    params: {
-      // Only tenths — never values like 1.44
-      choices: [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5]
-    }
+    params: { maxBanned: 10 }
+  },
+  range_lift: {
+    id: 'range_lift',
+    name: 'Range Lift Directive',
+    shortTag: 'Range Lift',
+    desc: 'Valid inputs must be 25 or higher. Anything below is disqualified.',
+    trigger: 'Adaptive Engine — forces the field out of the bottom band.',
+    tags: ['low_meta'],
+    params: { minAllowed: 25 }
+  },
+  low_majority_tax: {
+    id: 'low_majority_tax',
+    name: 'Low-Band Cascade Tax',
+    shortTag: 'Low Tax',
+    desc: 'If a majority of living nodes pick 20 or below, every one of those nodes takes an extra −1 stability this round.',
+    trigger: 'Adaptive Engine — punishes coordinated low-band collapse.',
+    tags: ['low_meta'],
+    params: { threshold: 20 }
+  },
+  anchor_ban: {
+    id: 'anchor_ban',
+    name: 'Anchor Nullification',
+    shortTag: 'Anchor Ban',
+    desc: 'Repeating last round’s winning value is disqualified. Anchoring on a “safe” number no longer works.',
+    trigger: 'Adaptive Engine — active while this protocol remains online.',
+    tags: ['repeat', 'dominance'],
+    params: {}
+  },
+  parity_lock: {
+    id: 'parity_lock',
+    name: 'Parity Lock',
+    shortTag: 'Parity Lock',
+    desc: 'Only even values are valid. Odd values are disqualified.',
+    trigger: 'Adaptive Engine — scrambles decimal habit and low-integer spam.',
+    tags: ['cluster', 'low_meta'],
+    params: { requireEven: true }
+  },
+  ceiling_cap: {
+    id: 'ceiling_cap',
+    name: 'Ceiling Cap',
+    shortTag: 'Ceiling Cap',
+    desc: 'Values above 80 are disqualified. Over-correcting into the high band is punished.',
+    trigger: 'Adaptive Engine — active while this protocol remains online.',
+    tags: ['overcorrect'],
+    params: { maxAllowed: 80 }
   }
 };
 
-const DEFAULT_TARGET_MULTIPLIER = 0.8;
-
-const TUBE_CHARACTERS = [
-  { id: 'nova', name: 'Nova' },
-  { id: 'blaze', name: 'Blaze' },
-  { id: 'orbit', name: 'Orbit' },
-  { id: 'shield', name: 'Shield' },
-  { id: 'pico', name: 'Pico' }
-];
-
-function characterMarkup(characterId, isDead) {
-  const id = TUBE_CHARACTERS.some(c => c.id === characterId) ? characterId : 'nova';
-  return `<div class="tube-character char-${id}${isDead ? ' dead' : ''}" aria-hidden="true">
-    <div class="ch-antenna"></div>
-    <div class="ch-head"><span class="ch-eye left"></span><span class="ch-eye right"></span></div>
-    <div class="ch-body"></div>
-    <div class="ch-legs"></div>
-  </div>`;
-}
-
 let gameState = {
   currentRound: 1,
-  phase: 'setup', // 'setup', 'arena', 'input', 'reveal', 'meltdown_check', 'rule_notice', 'multiplier_notice', 'game_over'
+  phase: 'setup', // 'setup', 'arena', 'input', 'reveal', 'meltdown_check', 'rule_notice', 'game_over'
   activeHumanIndex: -1, // DEPRECATED in multiplayer
   history: [],
   winnerId: null,
   ruleNoticeQueue: [],
   directorLastInjectRound: 0,
   lastDirectorReason: '',
-  /** Active target scale factor for the current round (default 0.8; flux rule re-rolls 0.5–1.5). */
-  roundMultiplier: DEFAULT_TARGET_MULTIPLIER
+  multiplier: 0.8, // x0.8 normally; x1.1 to x1.5 while the Shifting Multiplier is on
+  multMode: 'normal', // 'normal' (x0.8) or 'high' (x1.1-x1.5). Flips whenever every player picks <=5 (high) or >=95 (normal)
+  multAnnounceRound: 0, // round in which the popup must show even though the rule is off (return to x0.8)
+  collapse: false, // true once every player picked 5 or lower before round 8
+  ruleReasons: {}
 };
 
 let peerToPlayerMap = {}; // mapping of peerId -> playerId
@@ -169,7 +257,12 @@ const ruleNoticeDesc = document.getElementById('rule-notice-desc');
 const ruleNoticeContext = document.getElementById('rule-notice-context');
 const btnAckRuleNotice = document.getElementById('btn-ack-rule-notice');
 
-const defaultNames = ['Node Alpha', 'Node Beta', 'Node Gamma', 'Node Delta', 'Node Epsilon'];
+const defaultNames = ['Player 1', 'AI 1', 'AI 2', 'AI 3', 'AI 4'];
+let playerName = ''; // set on the welcome screen
+let explainerMatch = false;      // true only during the player's very first match
+let clientMatchCounted = false;  // online clients count their match once
+let explainedLen = 0;            // rounds already explained (online clients)
+function getPlayerName() { return playerName || 'Player 1'; }
 const aiPersonalities = ['rationalist', 'analyst', 'maverick', 'defender'];
 
 function isOnlineHost() {
@@ -199,10 +292,11 @@ function syncAudioToggleVisibility() {
 function unlockAudio() {
   if (!window.quantumAudio) return;
   window.quantumAudio.init();
-  if (window.quantumAudio.ctx && window.quantumAudio.ctx.state === 'suspended') {
+  if (window.quantumAudio.ctx && (window.quantumAudio.ctx.state === 'suspended' || window.quantumAudio.ctx.state === 'interrupted')) {
     window.quantumAudio.ctx.resume();
   }
   audioUnlocked = true;
+  syncMenuAmbient(document.body.classList.contains('setup-active') ? 'setup' : '');
   if (
     gameState.phase !== 'setup' &&
     gameState.phase !== 'game_over' &&
@@ -261,8 +355,11 @@ function syncClientFromHost(payload) {
   const myPeerId = window.Network.getPeerId();
   myPlayerId = peerToPlayerMap[myPeerId] || null;
 
-  if (gameState.phase !== 'rule_notice' && gameState.phase !== 'multiplier_notice') {
+  if (gameState.phase !== 'rule_notice') {
     hideRuleNoticeModal();
+  }
+  if (gameState.phase !== 'arena') {
+    hideMultiplierPopup();
   }
 
   syncAudioToggleVisibility();
@@ -288,7 +385,6 @@ function syncClientFromHost(payload) {
   resetScalePlot();
   roundNumberLcd.textContent = `Round ${gameState.currentRound}`;
   renderLogs();
-  updateTargetMultiplierLabel();
   btnArenaAction.style.display = 'none';
   btnAbortGame.style.display = 'none';
 
@@ -305,6 +401,24 @@ function syncClientFromHost(payload) {
   }
 
   const phase = gameState.phase;
+
+  updateMultiplierUI();
+
+  // First-game round explainer for online clients
+  if (phase === 'setup' || phase === 'game_over') clientMatchCounted = false;
+  if (gameState.history.length === 0) {
+    explainedLen = 0;
+    if (!clientMatchCounted && phase !== 'setup' && phase !== 'game_over') {
+      markExplainerMatch();
+      clientMatchCounted = true;
+    }
+  }
+  if (phase !== 'meltdown_check') {
+    hideRoundExplainer();
+  } else if (gameState.history.length > explainedLen) {
+    explainedLen = gameState.history.length;
+    showRoundExplainer(gameState.history[explainedLen - 1]);
+  }
 
   if (phase === 'input') {
     const me = myPlayerId ? gameConfig.players.find(p => p.id === myPlayerId) : null;
@@ -361,23 +475,8 @@ function syncClientFromHost(payload) {
       showRuleNotice(gameState.ruleNoticeQueue[0], { announce: isNewNotice });
     }
     renderActiveRulesTags();
-    updateTargetMultiplierLabel();
     if (clientStatus) {
       clientStatus.textContent = 'New elimination protocol activated. Waiting for host acknowledgment...';
-    }
-    switchScreen('arena');
-    return;
-  }
-
-  if (phase === 'multiplier_notice') {
-    const isNewNotice = lastSyncedPhase !== 'multiplier_notice';
-    lastSyncedPhase = phase;
-    showMultiplierNotice({ announce: isNewNotice });
-    renderActiveRulesTags();
-    updateTargetMultiplierLabel();
-    if (clientStatus) {
-      const m = Number(gameState.roundMultiplier != null ? gameState.roundMultiplier : DEFAULT_TARGET_MULTIPLIER).toFixed(1);
-      clientStatus.textContent = `Round multiplier ×${m} announced. Waiting for host acknowledgment...`;
     }
     switchScreen('arena');
     return;
@@ -450,6 +549,7 @@ function syncClientFromHost(payload) {
 
   lastSyncedPhase = phase;
   if (phase === 'arena') {
+    if (multiplierPopupDue()) showMultiplierPopup();
     if (clientStatus) {
       clientStatus.textContent = `Round ${gameState.currentRound} — waiting for host to begin inputs.`;
     }
@@ -467,6 +567,9 @@ function syncClientFromHost(payload) {
 
 // Initialize App
 function initApp() {
+  switchScreen('setup'); // hide arena + victory panels until a match starts
+  setupNameGate();
+  setupExplainer();
   setupEventListeners();
   renderNodeConfigList();
   renderScaleTicks();
@@ -506,12 +609,12 @@ function initApp() {
         msg.style.color = 'var(--accent-orange)';
         msg.textContent = message || 'Connection error';
       }
-      alert(message || 'Network error');
+      showDialog({ message: message || 'Network error' });
     };
 
     window.Network.events.onConnectionLost = (message) => {
       if (isOnlineClient() && gameState.phase !== 'setup' && gameState.phase !== 'game_over') {
-        alert(message || 'Disconnected from host');
+        showDialog({ message: message || 'Disconnected from host' });
         gameState.phase = 'setup';
         switchScreen('setup');
         const msg = document.getElementById('join-status-msg');
@@ -601,9 +704,10 @@ function setupEventListeners() {
     if (onlineJoinSection) onlineJoinSection.style.display = 'none';
     if (onlineHostSection) onlineHostSection.style.display = 'none';
     if (standardSetupSections) standardSetupSections.style.display = 'block';
+    const aiRowL = document.getElementById('ai-level-row'); if (aiRowL) aiRowL.style.display = '';
     if (btnStartGame) {
       btnStartGame.style.display = 'block';
-      btnStartGame.textContent = 'Begin Inputs';
+      btnStartGame.innerHTML = '<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg> Initialize Sequence';
     }
     if (window.Network) window.Network.goLocal();
     syncAudioToggleVisibility();
@@ -618,9 +722,10 @@ function setupEventListeners() {
     if (onlineJoinSection) onlineJoinSection.style.display = 'none';
     if (onlineHostSection) onlineHostSection.style.display = 'block';
     if (standardSetupSections) standardSetupSections.style.display = 'block';
+    const aiRowH = document.getElementById('ai-level-row'); if (aiRowH) aiRowH.style.display = 'none';
     if (btnStartGame) {
       btnStartGame.style.display = 'block';
-      btnStartGame.textContent = 'Begin Inputs';
+      btnStartGame.innerHTML = 'Start Online Game';
     }
 
     const hostNameInput = document.getElementById('host-player-name');
@@ -658,6 +763,11 @@ function setupEventListeners() {
     const nameInput = document.getElementById('join-player-name');
     const code = codeInput ? codeInput.value.trim() : '';
     const name = (nameInput && nameInput.value.trim()) || 'Remote Node';
+    if (QCNames.isBlocked(name)) {
+      const bad = document.getElementById('join-status-msg');
+      if (bad) { bad.style.color = 'var(--accent-orange)'; bad.textContent = 'Please choose a different name.'; }
+      return;
+    }
     if (code.length >= 4) {
       const msg = document.getElementById('join-status-msg');
       if (msg) {
@@ -683,7 +793,7 @@ function setupEventListeners() {
         copyBtn.textContent = 'Copied!';
         setTimeout(() => { copyBtn.textContent = 'Copy Code'; }, 1200);
       } catch (_) {
-        prompt('Copy this room code:', code);
+        showDialog({ message: 'Copy this room code:', code });
       }
     });
   }
@@ -692,12 +802,34 @@ function setupEventListeners() {
   if (hostNameInput) {
     hostNameInput.addEventListener('change', () => {
       if (isOnlineHost() && window.Network) {
-        window.Network.setDisplayName(hostNameInput.value.trim() || 'Host');
+        window.Network.setDisplayName(QCNames.clean(hostNameInput.value, 'Host'));
       }
     });
   }
 
   // Node Count Buttons (3-node button is optional — old HTML without it still works)
+  // AI difficulty (Easy / Medium / Hard) for local play
+  const aiLevelBtns = { easy: 'btn-ai-easy', medium: 'btn-ai-medium', hard: 'btn-ai-hard' };
+  const setAiLevelUI = (lvl) => {
+    Object.keys(aiLevelBtns).forEach(k => {
+      const b = document.getElementById(aiLevelBtns[k]);
+      if (!b) return;
+      const on = k === lvl;
+      b.className = on ? 'btn btn-nodes' : 'btn btn-secondary btn-nodes';
+      b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    });
+  };
+  try { const saved = localStorage.getItem('quantum_core_ai_level'); if (AI_LEVELS[saved]) gameConfig.aiLevel = saved; } catch (e) {}
+  setAiLevelUI(gameConfig.aiLevel);
+  Object.keys(aiLevelBtns).forEach(k => {
+    bindClick(document.getElementById(aiLevelBtns[k]), () => {
+      playSelectSound();
+      gameConfig.aiLevel = k;
+      try { localStorage.setItem('quantum_core_ai_level', k); } catch (e) {}
+      setAiLevelUI(k);
+    });
+  });
+
   bindClick(btnNodes3, () => {
     playSelectSound();
     gameConfig.nodeCount = 3;
@@ -737,8 +869,9 @@ function setupEventListeners() {
   });
 
   bindClick(btnAckRuleNotice, acknowledgeRuleNotice);
+  bindClick(document.getElementById('btn-ack-multiplier'), () => { playSelectSound(); hideMultiplierPopup(); });
 
-  // Start Game Button — character choice, then the match starts
+  // Start Game Button
   bindClick(btnStartGame, beginInputs);
 
   // Turn Screen Actions
@@ -804,6 +937,8 @@ function setupEventListeners() {
     gameState.phase = 'setup';
     gameState.ruleNoticeQueue = [];
     hideRuleNoticeModal();
+    hideMultiplierPopup();
+    multiplierPopupShownKey = null;
     syncRuleCardsUI();
     document.body.classList.remove('nodes-3', 'nodes-4', 'nodes-5');
     switchScreen('setup');
@@ -828,6 +963,8 @@ function setupEventListeners() {
     gameState.phase = 'setup';
     gameState.ruleNoticeQueue = [];
     hideRuleNoticeModal();
+    hideMultiplierPopup();
+    multiplierPopupShownKey = null;
     syncRuleCardsUI();
     document.body.classList.remove('nodes-3', 'nodes-4', 'nodes-5');
     switchScreen('setup');
@@ -844,7 +981,7 @@ function setupEventListeners() {
       audioToggleBtn.innerHTML = `
         <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="audio-icon-off"><line x1="1" y1="1" x2="23" y2="23"></line><path d="M9 9v6a3 3 0 0 0 5.12 2.12M18.36 5.64A9 9 0 0 1 20.1 15"></path><path d="M11 5L6 9H2v6h4l5 4V5z"></path></svg>
       `;
-      if (window.quantumAudio) window.quantumAudio.stopTensionMusic();
+      if (window.quantumAudio) { window.quantumAudio.stopTensionMusic(); window.quantumAudio.stopMenuAmbient(); }
     } else {
       audioToggleBtn.classList.remove('muted');
       audioToggleBtn.innerHTML = `
@@ -853,6 +990,7 @@ function setupEventListeners() {
       if (canPlayAudio()) {
         window.quantumAudio.init();
         window.quantumAudio.playSelect();
+        syncMenuAmbient(document.body.classList.contains('setup-active') ? 'setup' : '');
         if (gameState.phase !== 'setup' && gameState.phase !== 'game_over') {
           startGameMusic();
         }
@@ -912,6 +1050,21 @@ function playHeartbeatSound() {
   if (canPlayAudio()) window.quantumAudio.playHeartbeat();
 }
 
+// Short jingle when the match ends: victory if you won, defeat if you didn't.
+// Online: "you" is your display name. Local / pass-the-device: any human winner counts as a win.
+function playEndJingle(winner) {
+  if (!canPlayAudio()) return;
+  let won = false;
+  if (winner) {
+    if (isOnlineGame()) {
+      try { won = winner.name === window.Network.getDisplayName(); } catch (_) { won = false; }
+    } else {
+      won = winner.type === 'human';
+    }
+  }
+  try { won ? window.quantumAudio.playVictoryJingle() : window.quantumAudio.playDefeatJingle(); } catch (_) {}
+}
+
 function playFinalRoundStinger() {
   if (canPlayAudio()) window.quantumAudio.playFinalRoundStinger();
 }
@@ -944,19 +1097,11 @@ function updateTensionIntensity() {
   // Drive the screen vignette pulse off the same value (see style.css)
   document.documentElement.style.setProperty('--tension', finalIntensity.toFixed(3));
 
-  // Heartbeat thump when any node is critically low — throttled so it isn't spammy
-  if (worstStability <= -6 && worstStability > -10) {
-    const now = Date.now();
-    if (now - lastHeartbeatAt > 1400) {
-      lastHeartbeatAt = now;
-      playHeartbeatSound();
-    }
-  }
+  // Low-stability heartbeat sound removed on purpose (sounds that build up with the game are off).
 
-  // One-time stinger + haptic the moment the match narrows to its final 2 nodes
+  // Haptic (no sound) the moment the match narrows to its final 2 nodes
   if (alivePlayers.length === 2 && !finalRoundStingerPlayed) {
     finalRoundStingerPlayed = true;
-    playFinalRoundStinger();
     vibrate([80, 40, 80]);
   }
 }
@@ -964,10 +1109,10 @@ function updateTensionIntensity() {
 function startGameMusic() {
   if (!canPlayAudio()) return;
   window.quantumAudio.init();
-  if (window.quantumAudio.ctx && window.quantumAudio.ctx.state === 'suspended') {
+  if (window.quantumAudio.ctx && (window.quantumAudio.ctx.state === 'suspended' || window.quantumAudio.ctx.state === 'interrupted')) {
     window.quantumAudio.ctx.resume();
   }
-  window.quantumAudio.startTensionMusic();
+  // Background tension music removed on purpose. Sound effects (clicks, heartbeat, stinger, meltdown...) stay.
   updateTensionIntensity();
 }
 
@@ -989,6 +1134,15 @@ function switchScreen(screenKey) {
   document.body.classList.toggle('arena-active', screenKey === 'arena');
   document.body.classList.toggle('setup-active', screenKey === 'setup');
   document.body.classList.toggle('victory-active', screenKey === 'victory');
+  syncMenuAmbient(screenKey);
+}
+
+// Homepage/menu music is removed: it never starts, on any screen.
+function syncMenuAmbient(screenKey) {
+  try {
+    const q = window.quantumAudio;
+    if (q) q.stopMenuAmbient();
+  } catch (_) {}
 }
 
 // Render scale ticks
@@ -1002,6 +1156,72 @@ function renderScaleTicks() {
   }
 }
 
+const TUBE_CHARACTERS = [
+  { id: 'survivor', name: 'Quantum Survivor', file: 'assets/char-survivor.png' },
+  { id: 'silver', name: 'Silver', file: 'assets/char-silver.png' },
+  { id: 'crimson', name: 'Crimson', file: 'assets/char-crimson.png' },
+  { id: 'hood', name: 'Hood', file: 'assets/char-hood.png' }
+];
+
+function characterById(id) {
+  return TUBE_CHARACTERS.find(c => c.id === id) || TUBE_CHARACTERS[0];
+}
+
+function characterMarkup(characterId, isDead) {
+  const c = characterById(characterId);
+  return `<img class="tube-portrait${isDead ? ' dead' : ''}" src="${c.file}" alt="${c.name}">`;
+}
+
+let pendingCharacterByIndex = {};
+let characterPickQueue = [];
+
+function beginInputs() {
+  playSelectSound();
+  pendingCharacterByIndex = {};
+  characterPickQueue = [];
+  for (let i = 0; i < gameConfig.nodeCount; i++) {
+    const typeEl = document.getElementById(`node-type-${i}`);
+    if (typeEl && typeEl.value === 'human') characterPickQueue.push(i);
+  }
+  if (characterPickQueue.length === 0) {
+    startGame();
+    return;
+  }
+  showNextCharacterPick();
+}
+
+function showNextCharacterPick() {
+  const screen = document.getElementById('character-select-screen');
+  const nameEl = document.getElementById('character-select-name');
+  const optionsEl = document.getElementById('character-select-options');
+  if (!screen || !optionsEl) {
+    startGame();
+    return;
+  }
+  const nodeIndex = characterPickQueue[0];
+  const nameInput = document.getElementById(`node-name-${nodeIndex}`);
+  if (nameEl) nameEl.textContent = (nameInput && nameInput.value.trim()) || `Node ${nodeIndex + 1}`;
+  optionsEl.innerHTML = TUBE_CHARACTERS.map(c => `
+    <button type="button" class="character-choice" data-character="${c.id}">
+      <img src="${c.file}" alt="${c.name}">
+      <span>${c.name}</span>
+    </button>
+  `).join('');
+  optionsEl.querySelectorAll('.character-choice').forEach(btn => {
+    btn.addEventListener('click', () => {
+      playSelectSound();
+      pendingCharacterByIndex[nodeIndex] = btn.dataset.character;
+      characterPickQueue.shift();
+      if (characterPickQueue.length > 0) showNextCharacterPick();
+      else {
+        screen.style.display = 'none';
+        startGame();
+      }
+    });
+  });
+  screen.style.display = 'flex';
+}
+
 // Render Setup Player inputs dynamically
 function renderNodeConfigList() {
   if (!nodeConfigList) return;
@@ -1009,24 +1229,20 @@ function renderNodeConfigList() {
   for (let i = 0; i < gameConfig.nodeCount; i++) {
     const row = document.createElement('div');
     row.className = 'node-config-row';
+    const personality = aiPersonalities[(i + 3) % aiPersonalities.length];
     row.innerHTML = `
-      <span class="node-label">Node ${i + 1}</span>
+      <span class="node-label">Player ${i + 1}</span>
       <div>
-        <input type="text" id="node-name-${i}" value="${defaultNames[i]}" placeholder="Node Name">
+        <input type="text" id="node-name-${i}" value="${i === 0 ? getPlayerName() : 'AI ' + i}" placeholder="Name" maxlength="20">
+        <select id="node-ai-personality-${i}" hidden>
+          ${aiPersonalities.map(p => `<option value="${p}" ${p === personality ? 'selected' : ''}>${p}</option>`).join('')}
+        </select>
         <span class="node-profile-stats" id="node-stats-${i}" style="display: none;"></span>
       </div>
       <div>
         <select id="node-type-${i}">
-          <option value="human" ${i === 0 ? 'selected' : ''}>Human Admin</option>
-          <option value="ai" ${i !== 0 ? 'selected' : ''}>AI Core</option>
-        </select>
-      </div>
-      <div>
-        <select id="node-ai-personality-${i}" ${i === 0 ? 'disabled style="opacity: 0.3;"' : ''}>
-          <option value="rationalist" ${i === 1 ? 'selected' : ''}>The Rationalist</option>
-          <option value="analyst" ${i === 2 ? 'selected' : ''}>The Analyst</option>
-          <option value="maverick" ${i === 3 ? 'selected' : ''}>The Maverick</option>
-          <option value="defender" ${i === 4 ? 'selected' : ''}>The Defender</option>
+          <option value="human" ${i === 0 ? 'selected' : ''}>Human</option>
+          <option value="ai" ${i !== 0 ? 'selected' : ''}>AI</option>
         </select>
       </div>
       <div>
@@ -1040,7 +1256,7 @@ function renderNodeConfigList() {
     const typeSelect = row.querySelector(`#node-type-${i}`);
     typeSelect.addEventListener('change', () => {
       togglePersonalityDropdown(i);
-      updateNodeRowProfileDetails(i);
+      refreshSeatNames();
     });
 
     const nameInput = row.querySelector(`#node-name-${i}`);
@@ -1055,7 +1271,30 @@ function renderNodeConfigList() {
         updateProfileStats(pName, { selectedTheme: themeSelect.value });
       }
     });
+  }
+  refreshSeatNames();
+}
 
+// AI seats are always "AI 1", "AI 2"...; human seats show a real name.
+function refreshSeatNames() {
+  let ai = 0;
+  for (let i = 0; i < gameConfig.nodeCount; i++) {
+    const typeEl = document.getElementById(`node-type-${i}`);
+    const nameEl = document.getElementById(`node-name-${i}`);
+    if (!typeEl || !nameEl) continue;
+    if (typeEl.value === 'ai') {
+      ai++;
+      nameEl.value = `AI ${ai}`;
+      nameEl.readOnly = true;
+      nameEl.classList.add('seat-locked');
+    } else {
+      const cur = nameEl.value.trim();
+      if (nameEl.readOnly || !cur || /^AI \d+$/.test(cur)) {
+        nameEl.value = i === 0 ? getPlayerName() : `Player ${i + 1}`;
+      }
+      nameEl.readOnly = false;
+      nameEl.classList.remove('seat-locked');
+    }
     updateNodeRowProfileDetails(i);
   }
 }
@@ -1073,72 +1312,14 @@ window.togglePersonalityDropdown = function(index) {
   }
 };
 
-let pendingCharacterByIndex = {};
-let characterPickQueue = [];
-
-function beginInputs() {
-  playSelectSound();
-  pendingCharacterByIndex = {};
-  characterPickQueue = [];
-
-  for (let i = 0; i < gameConfig.nodeCount; i++) {
-    const typeEl = document.getElementById(`node-type-${i}`);
-    const typeVal = typeEl ? typeEl.value : (i === 0 ? 'human' : 'ai');
-    if (typeVal === 'human') characterPickQueue.push(i);
-  }
-
-  if (characterPickQueue.length === 0) {
-    startGame();
-    return;
-  }
-  showNextCharacterPick();
-}
-
-function showNextCharacterPick() {
-  const screen = document.getElementById('character-select-screen');
-  const nameEl = document.getElementById('character-select-name');
-  const optionsEl = document.getElementById('character-select-options');
-  if (!screen || !optionsEl) {
-    startGame();
-    return;
-  }
-
-  const nodeIndex = characterPickQueue[0];
-  const nameInput = document.getElementById(`node-name-${nodeIndex}`);
-  const nodeName = (nameInput && nameInput.value.trim()) || `Node ${nodeIndex + 1}`;
-  if (nameEl) nameEl.textContent = nodeName;
-
-  optionsEl.innerHTML = TUBE_CHARACTERS.map(c => `
-    <button type="button" class="character-choice char-${c.id}" data-character="${c.id}">
-      ${characterMarkup(c.id, false)}
-      <span class="character-choice-name">${c.name}</span>
-    </button>
-  `).join('');
-
-  optionsEl.querySelectorAll('.character-choice').forEach(btn => {
-    btn.addEventListener('click', () => {
-      playSelectSound();
-      pendingCharacterByIndex[nodeIndex] = btn.dataset.character;
-      characterPickQueue.shift();
-      if (characterPickQueue.length > 0) {
-        showNextCharacterPick();
-      } else {
-        screen.style.display = 'none';
-        startGame();
-      }
-    });
-  });
-
-  screen.style.display = 'flex';
-}
-
 // Start Game and Initialize Player state
 function startGame() {
   playSelectSound();
+  markExplainerMatch();
   gameConfig.players = [];
   
   for (let i = 0; i < gameConfig.nodeCount; i++) {
-    const nameVal = document.getElementById(`node-name-${i}`).value.trim() || `Node ${i + 1}`;
+    const nameVal = QCNames.clean(document.getElementById(`node-name-${i}`).value, `Player ${i + 1}`);
     const typeVal = document.getElementById(`node-type-${i}`).value;
     const personalityVal = document.getElementById(`node-ai-personality-${i}`).value;
     const themeVal = typeVal === 'human' ? document.getElementById(`node-theme-${i}`).value : 'green';
@@ -1154,7 +1335,6 @@ function startGame() {
       type: typeVal,
       personality: typeVal === 'ai' ? personalityVal : 'none',
       theme: themeVal,
-      character: characterVal,
       stability: 0,
       isAlive: true,
       lastChoice: null,
@@ -1166,11 +1346,20 @@ function startGame() {
   // Reset State
   gameState.currentRound = 1;
   gameState.history = [];
+  gameState.activeHumanIndex = -1;
+  gameState.collapse = false;
+  gameState.ruleReasons = {};
+  gameState.multiplier = 0.8;
+  gameState.multMode = 'normal';
+  gameState.multAnnounceRound = 0;
+  multiplierPopupShownKey = null;
   gameState.ruleNoticeQueue = [];
+  gameState.duelRulesShown = false;
   finalRoundStingerPlayed = false;
 
   // Reset active rules from setup selections (clears auto-added rules from prior game)
   gameConfig.rules = {
+    multiplier: false,
     rule1: gameConfig.rulesUserSelection.rule1,
     rule2: gameConfig.rulesUserSelection.rule2,
     rule3: gameConfig.rulesUserSelection.rule3
@@ -1183,7 +1372,6 @@ function startGame() {
   gameConfig.dynamicRules = {};
   gameState.directorLastInjectRound = 0;
   gameState.lastDirectorReason = '';
-  gameState.roundMultiplier = DEFAULT_TARGET_MULTIPLIER;
   
   // Render Arena UI baseline
   renderActiveRulesTags();
@@ -1195,9 +1383,8 @@ function startGame() {
 
   lcdAverage.textContent = '--.--';
   lcdTarget.textContent = '--.--';
-  updateTargetMultiplierLabel();
 
-  gameState.phase = 'input';
+  gameState.phase = 'arena'; // wait for Begin Inputs
   lastSyncedPhase = null;
   switchScreen('arena');
   btnAbortGame.style.display = 'block';
@@ -1209,7 +1396,7 @@ function startGame() {
   if (isOnlineHost()) {
     // Auto-seat: Host + connected friends as humans; leftover seats become AI
     const lobby = window.Network.getLobby();
-    const hostName = document.getElementById('host-player-name').value.trim()
+    const hostName = QCNames.clean(document.getElementById('host-player-name').value, '')
       || window.Network.getDisplayName()
       || 'Host';
     const remotes = lobby.filter(p => !p.isHost);
@@ -1237,10 +1424,14 @@ function startGame() {
         const nameInput = document.getElementById(`node-name-${i}`);
         gameConfig.players[i].type = 'ai';
         gameConfig.players[i].personality = (personalitySelect && personalitySelect.value) || aiPersonalities[(i - 1) % aiPersonalities.length];
-        gameConfig.players[i].name = (nameInput && nameInput.value.trim()) || defaultNames[i] || (`AI Core ${i + 1}`);
+        gameConfig.players[i].name = (nameInput && QCNames.clean(nameInput.value, '')) || defaultNames[i] || (`AI Core ${i + 1}`);
         gameConfig.players[i].theme = 'green';
       }
     }
+
+    // Name leftover AI seats AI 1, AI 2...
+    let aiCount = 0;
+    gameConfig.players.forEach(p => { if (p.type === 'ai') p.name = `AI ${++aiCount}`; });
 
     // Extra friends beyond seat count spectate (no mapping)
     renderArenaNodeCards();
@@ -1252,8 +1443,85 @@ function startGame() {
   // Start tension music (host / local only)
   startGameMusic();
 
+  showRoundReady();
+}
+
+// Round multiplier. Normal rounds use x0.8. While the Shifting Multiplier is on (every player picked 5 or lower),
+// each round uses a random x1.1 to x1.5 (never the same value twice in a row). Every player picking 95 or higher resets it to x0.8.
+const MULTIPLIER_NORMAL = 0.8;
+const MULTIPLIER_HIGH_CHOICES = [1.1, 1.2, 1.3, 1.4, 1.5];
+function getMultiplier() {
+  return typeof gameState.multiplier === 'number' ? gameState.multiplier : 0.8;
+}
+function rollMultiplier() {
+  const options = MULTIPLIER_HIGH_CHOICES.filter(v => v !== gameState.multiplier);
+  gameState.multiplier = options[Math.floor(Math.random() * options.length)];
+}
+// Plain-language description of how the target relates to the average (works for x<1, x=1 and x>1)
+function describeMultiplier(m) {
+  const pct = Math.round(Math.abs(1 - m) * 100);
+  if (pct === 0) return 'the same as the average';
+  return m < 1 ? `${pct}% lower than the average` : `${pct}% higher than the average`;
+}
+function updateMultiplierUI() {
+  const m = getMultiplier();
+  const label = document.getElementById('lcd-target-label');
+  if (label) label.textContent = `Target ×${m.toFixed(1)}`;
+  const turn = document.getElementById('turn-mult');
+  if (turn) turn.textContent = `This round: target = average × ${m.toFixed(1)} (${describeMultiplier(m)})`;
+}
+
+// Popup that announces the new multiplier before each round (shown to the host and every online player)
+let multiplierPopupShownKey = null;
+function multiplierPopupDue() {
+  return !!(gameConfig.rules && gameConfig.rules.multiplier) || gameState.multAnnounceRound === gameState.currentRound;
+}
+function showMultiplierPopup() {
+  const modal = document.getElementById('multiplier-popup');
+  if (!modal) return;
+  const m = getMultiplier();
+  const key = `${gameState.currentRound}:${m}`;
+  if (multiplierPopupShownKey === key) return; // already shown for this round
+  multiplierPopupShownKey = key;
+  const round = document.getElementById('multiplier-popup-round');
+  const value = document.getElementById('multiplier-popup-value');
+  const desc = document.getElementById('multiplier-popup-desc');
+  if (round) round.textContent = `ROUND ${gameState.currentRound}`;
+  if (value) {
+    value.textContent = `×${m.toFixed(1)}`;
+    value.classList.remove('mult-low', 'mult-high', 'mult-even');
+    value.classList.add(m < 1 ? 'mult-low' : (m > 1 ? 'mult-high' : 'mult-even'));
+  }
+  if (desc) {
+    desc.textContent = `Target = average × ${m.toFixed(1)}, so the target is ${describeMultiplier(m)}.` +
+      (gameState.multMode === 'normal' ? ' Everyone picked 95 or higher, so the multiplier is back to normal.' : '');
+  }
+  modal.style.display = 'flex';
+  playWarningSound();
+  vibrate([40, 30, 60]);
+}
+function hideMultiplierPopup() {
+  const modal = document.getElementById('multiplier-popup');
+  if (modal) modal.style.display = 'none';
+}
+
+// Every round (including round 1) waits for the Begin Inputs button
+function showRoundReady() {
   if (!isOnlineClient()) {
-    gatherNextInput();
+    if (gameConfig.rules.multiplier) rollMultiplier();
+    else gameState.multiplier = 0.8;
+  }
+  updateMultiplierUI();
+  const m = getMultiplier();
+  arenaInstructions.textContent = gameConfig.rules.multiplier
+    ? `Round ${gameState.currentRound}. This round's multiplier is ×${m.toFixed(1)}, so the target is ${describeMultiplier(m)}. When everyone is ready, press Begin Inputs.`
+    : `Round ${gameState.currentRound}. When everyone is ready, press Begin Inputs.`;
+  btnArenaAction.textContent = 'Begin Inputs';
+  btnArenaAction.style.display = isOnlineClient() ? 'none' : 'block';
+  if (multiplierPopupDue()) showMultiplierPopup();
+  else hideMultiplierPopup();
+  if (isOnlineHost()) {
+    window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
   }
 }
 
@@ -1261,7 +1529,15 @@ function startGame() {
 function abortGame() {
   playSelectSound();
   if (isOnlineClient()) return; // Host controls abort
-  if (confirm("Are you sure you want to abort the current simulation sequence?")) {
+  showDialog({
+    message: 'Are you sure you want to abort the current simulation sequence?',
+    confirmText: 'Abort',
+    cancelText: 'Keep playing',
+    onConfirm: doAbortGame
+  });
+}
+function doAbortGame() {
+  {
     stopGameMusic();
     if (isOnlineHost() && window.Network.broadcastAbort) {
       window.Network.broadcastAbort();
@@ -1269,6 +1545,8 @@ function abortGame() {
     gameState.phase = 'setup';
     gameState.ruleNoticeQueue = [];
     hideRuleNoticeModal();
+    hideMultiplierPopup();
+    multiplierPopupShownKey = null;
     syncRuleCardsUI();
     document.body.classList.remove('nodes-3', 'nodes-4', 'nodes-5');
     switchScreen('setup');
@@ -1396,44 +1674,44 @@ function analyzeMetaPressure() {
   if (lowRatio >= 0.5) {
     score += 0.4;
     reasons.push('Majority of nodes collapsed into the low band (≤15).');
-    suggested.push('flux_multiplier');
+    suggested.push('floor_ban', 'range_lift', 'low_majority_tax', 'parity_lock');
   }
   if (veryLowRatio >= 0.4) {
     score += 0.25;
     reasons.push('Heavy spam of ultra-low values (≤8) — classic solved meta.');
-    suggested.push('flux_multiplier');
+    suggested.push('floor_ban', 'range_lift');
   }
   if (avgTarget < 22) {
     score += 0.28;
     reasons.push(`Target band collapsed (avg target ${avgTarget.toFixed(1)}).`);
-    suggested.push('flux_multiplier');
+    suggested.push('floor_ban', 'range_lift', 'low_majority_tax');
   }
   if (std < 9 && allChoices.length >= 3) {
     score += 0.32;
     reasons.push('Choices are tightly clustered — the field looks solved.');
-    suggested.push('flux_multiplier');
+    suggested.push('parity_lock');
   }
 
   const winners = recent.map(r => r.winnerId).filter(id => id !== null && id !== undefined);
   if (winners.length >= 2 && winners.every(w => w === winners[0])) {
     score += 0.22;
     reasons.push('Same node is dominating consecutive rounds.');
-    suggested.push('flux_multiplier');
+    suggested.push('anchor_ban');
   }
 
   // Even round 1 can feel finished if everyone already plays the low meta
   if (history.length === 1 && (lowRatio >= 0.55 || avgTarget < 25)) {
     score += 0.18;
     reasons.push('Round-1 low-number meta detected — injecting pressure early.');
-    suggested.push('flux_multiplier');
+    suggested.push('floor_ban', 'low_majority_tax', 'range_lift');
   }
 
-  // Over-correction into highs
+  // Over-correction into highs after a floor-style shock (future rounds)
   const highRatio = allChoices.filter(c => c >= 75).length / allChoices.length;
-  if (highRatio >= 0.45) {
+  if (highRatio >= 0.45 && isDynamicRuleActive('floor_ban')) {
     score += 0.2;
     reasons.push('Field over-corrected into the high band.');
-    suggested.push('flux_multiplier');
+    suggested.push('ceiling_cap');
   }
 
   return {
@@ -1457,6 +1735,8 @@ function pickInventableRule(analysis) {
  * so the game never settles into a finished-feeling meta.
  */
 function decideAdaptiveInjections(options = {}) {
+  // Adaptive rules are switched off. Only the elimination rules and the changing multiplier remain.
+  return { injected: [], analysis: { score: 0, reasons: [] } };
   const eliminationCount = options.eliminationCount || 0;
   const alreadyQueued = options.alreadyQueued || [];
   const analysis = analyzeMetaPressure();
@@ -1483,7 +1763,7 @@ function decideAdaptiveInjections(options = {}) {
     return { injected, analysis };
   }
 
-  // Invent Flux Scale Factor; always pair it with Same-Value Disqualification (rule 1)
+  // Prefer inventing a new protocol when the meta is hot
   if (metaHot || metaCritical || (afterElim && analysis.score >= 0.28)) {
     const inventId = pickInventableRule(analysis);
     if (inventId && !alreadyQueued.includes(inventId)) {
@@ -1492,13 +1772,31 @@ function decideAdaptiveInjections(options = {}) {
         injected.push(inventId);
         gameState.directorLastInjectRound = gameState.currentRound;
         gameState.lastDirectorReason = reason;
-
-        // Same-value DQ rides with Flux — activate together if not already on
-        if (inventId === 'flux_multiplier' && !gameConfig.rules.rule1 && !alreadyQueued.includes(1)) {
-          gameConfig.rules.rule1 = true;
-          injected.push(1);
-        }
       }
+    }
+  }
+
+  // Also bring in a classic unmarked rule when pressure is high (not only on elim)
+  // Skip Precision Spike (2) once the field is shrinking toward a duel
+  if ((metaCritical || (afterElim && metaHot)) && injected.length < 2) {
+    const classic = getNextUnmarkedEliminationRule();
+    if (classic && !alreadyQueued.includes(classic) && !injected.includes(classic)) {
+      gameConfig.rules[`rule${classic}`] = true;
+      injected.push(classic);
+      gameState.directorLastInjectRound = gameState.currentRound;
+      if (!gameState.lastDirectorReason) {
+        gameState.lastDirectorReason = analysis.reasons[0] || 'Escalating classic protocol.';
+      }
+    }
+  }
+
+  // If elimination added nothing classic and invent failed, still try classic once
+  if (afterElim && injected.length === 0 && alreadyQueued.length === 0) {
+    const classic = getNextUnmarkedEliminationRule();
+    if (classic) {
+      gameConfig.rules[`rule${classic}`] = true;
+      injected.push(classic);
+      gameState.directorLastInjectRound = gameState.currentRound;
     }
   }
 
@@ -1527,7 +1825,7 @@ function showRuleNotice(ruleId, options = {}) {
   if (!def || !ruleNoticeModal) return;
 
   const badge = document.getElementById('rule-notice-badge');
-  const isAdaptive = typeof ruleId === 'string' || (def.source === 'adaptive') || !!ADAPTIVE_RULE_POOL[ruleId];
+  const isAdaptive = (typeof ruleId === 'string' && ruleId !== 'multiplier') || (def.source === 'adaptive') || !!ADAPTIVE_RULE_POOL[ruleId];
 
   if (badge) {
     badge.textContent = isAdaptive
@@ -1536,8 +1834,31 @@ function showRuleNotice(ruleId, options = {}) {
   }
   if (ruleNoticeTitle) ruleNoticeTitle.textContent = def.name;
   if (ruleNoticeDesc) ruleNoticeDesc.textContent = def.desc;
-  if (ruleNoticeContext) {
-    if (isAdaptive) {
+  if (ruleNoticeDesc) ruleNoticeDesc.style.whiteSpace = '';
+  if (btnAckRuleNotice) btnAckRuleNotice.textContent = 'Acknowledge Protocol';
+
+  const isDuelRules = ruleId === 3 && getAliveCount() === 2;
+  if (isDuelRules) {
+    // Simple, easy-to-read rules for the final 2 players
+    if (badge) badge.textContent = '2 PLAYERS LEFT';
+    if (ruleNoticeTitle) ruleNoticeTitle.textContent = 'FINAL DUEL';
+    if (ruleNoticeDesc) {
+      ruleNoticeDesc.style.whiteSpace = 'pre-line';
+      ruleNoticeDesc.textContent =
+        'Both players secretly pick a number from 0 to 100.\n\n' +
+        '1. The LOWER number wins the round.\n' +
+        '2. Special case: 0 vs 100 → the player who picked 100 wins!\n' +
+        '3. Same number → both players lose the round.';
+    }
+    if (ruleNoticeContext) {
+      ruleNoticeContext.textContent = 'Think of it like Rock-Paper-Scissors: 100 beats 0, 0 beats 1, 1 beats 100.';
+    }
+    if (btnAckRuleNotice) btnAckRuleNotice.textContent = 'Got it';
+  } else if (ruleNoticeContext) {
+    const sched = gameState.ruleReasons && gameState.ruleReasons[ruleId];
+    if (sched) {
+      ruleNoticeContext.textContent = `${sched} ${def.trigger || ''}`.trim();
+    } else if (isAdaptive) {
       const why = (gameConfig.dynamicRules[ruleId] && gameConfig.dynamicRules[ruleId].reason)
         || gameState.lastDirectorReason
         || 'The Engine detected a solved meta.';
@@ -1545,14 +1866,13 @@ function showRuleNotice(ruleId, options = {}) {
     } else if (getAliveCount() === 2) {
       ruleNoticeContext.textContent = `Final duel locked. Only Same-Value DQ and Zero-One Override stay active — all other protocols are offline. ${def.trigger || ''}`;
     } else {
-      ruleNoticeContext.textContent = `A node was eliminated. This protocol was not selected at start and is now active. ${def.trigger || ''}`;
+      ruleNoticeContext.textContent = `A node was eliminated — or the Adaptive Engine escalated. This protocol was not selected at start and is now active. ${def.trigger || ''}`;
     }
   }
 
   ruleNoticeModal.style.display = 'flex';
   if (btnAckRuleNotice) {
     btnAckRuleNotice.style.display = isOnlineClient() ? 'none' : 'block';
-    btnAckRuleNotice.textContent = 'Acknowledge Protocol';
   }
 
   if (options.announce) {
@@ -1565,78 +1885,9 @@ function hideRuleNoticeModal() {
   if (ruleNoticeModal) ruleNoticeModal.style.display = 'none';
 }
 
-function getRoundMultiplier() {
-  if (isDynamicRuleActive('flux_multiplier') && gameState.roundMultiplier != null) {
-    return Number(gameState.roundMultiplier);
-  }
-  return DEFAULT_TARGET_MULTIPLIER;
-}
-
-function rollRoundMultiplier() {
-  const def = ADAPTIVE_RULE_POOL.flux_multiplier;
-  const choices = (def && def.params && Array.isArray(def.params.choices) && def.params.choices.length)
-    ? def.params.choices
-    : [0.5, 0.6, 0.7, 0.8, 0.9, 1.0, 1.1, 1.2, 1.3, 1.4, 1.5];
-  const m = choices[Math.floor(Math.random() * choices.length)];
-  gameState.roundMultiplier = m;
-  return m;
-}
-
-function updateTargetMultiplierLabel() {
-  const label = document.getElementById('lcd-target-label');
-  if (!label) return;
-  const m = getRoundMultiplier();
-  label.textContent = `Target ×${Number(m).toFixed(1)}`;
-}
-
-function showMultiplierNotice(options = {}) {
-  if (!ruleNoticeModal) return;
-  const m = getRoundMultiplier();
-  const badge = document.getElementById('rule-notice-badge');
-  if (badge) badge.textContent = 'ROUND MULTIPLIER';
-  if (ruleNoticeTitle) ruleNoticeTitle.textContent = `Flux Scale Factor ×${Number(m).toFixed(1)}`;
-  if (ruleNoticeDesc) {
-    ruleNoticeDesc.textContent =
-      `This round’s target = average × ${m.toFixed(1)} (one of 0.5–1.5 in tenths, e.g. 0.7, 1.1, 1.2). Lock your value with this factor in mind.`;
-  }
-  if (ruleNoticeContext) {
-    ruleNoticeContext.textContent =
-      `Announced before Round ${gameState.currentRound} inputs. A new multiplier will be rolled again next round while this protocol stays online.`;
-  }
-  ruleNoticeModal.style.display = 'flex';
-  if (btnAckRuleNotice) {
-    btnAckRuleNotice.style.display = isOnlineClient() ? 'none' : 'block';
-    btnAckRuleNotice.textContent = 'Begin Round';
-  }
-  updateTargetMultiplierLabel();
-  renderActiveRulesTags();
-  if (options.announce) {
-    playWarningSound();
-    vibrate([60, 40, 80]);
-  }
-}
-
-function beginInputAfterMultiplierNotice() {
-  hideRuleNoticeModal();
-  if (btnAckRuleNotice) btnAckRuleNotice.textContent = 'Acknowledge Protocol';
-  gameState.phase = 'input';
-  updateTargetMultiplierLabel();
-  if (isOnlineHost()) {
-    window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
-  }
-  if (!isOnlineClient()) {
-    gatherNextInput();
-  }
-}
-
 function acknowledgeRuleNotice() {
   if (isOnlineClient()) return;
   playSelectSound();
-
-  if (gameState.phase === 'multiplier_notice') {
-    beginInputAfterMultiplierNotice();
-    return;
-  }
 
   if (!gameState.ruleNoticeQueue || gameState.ruleNoticeQueue.length === 0) {
     hideRuleNoticeModal();
@@ -1649,7 +1900,6 @@ function acknowledgeRuleNotice() {
     showRuleNotice(gameState.ruleNoticeQueue[0], { announce: true });
   } else {
     hideRuleNoticeModal();
-    if (btnAckRuleNotice) btnAckRuleNotice.textContent = 'Acknowledge Protocol';
     finishMeltdownAndAdvanceRound();
   }
 
@@ -1674,14 +1924,9 @@ function ensureDuelProtocols() {
 
   // Other rules must be gone in the duel
   gameConfig.rules.rule2 = false;
+  gameConfig.rules.rule1 = true;   // same number in the duel: both players lose the round
   gameConfig.dynamicRules = {};
-  gameState.roundMultiplier = DEFAULT_TARGET_MULTIPLIER;
-  updateTargetMultiplierLabel();
 
-  if (!gameConfig.rules.rule1) {
-    gameConfig.rules.rule1 = true;
-    newlyAdded.push(1);
-  }
   if (!gameConfig.rules.rule3) {
     gameConfig.rules.rule3 = true;
     newlyAdded.push(3);
@@ -1705,8 +1950,6 @@ function syncRulesForAliveCount() {
     gameConfig.rules.rule2 = false;
     gameConfig.rules.rule3 = false;
     gameConfig.dynamicRules = {};
-    gameState.roundMultiplier = DEFAULT_TARGET_MULTIPLIER;
-    updateTargetMultiplierLabel();
     renderActiveRulesTags();
     return [];
   }
@@ -1738,6 +1981,9 @@ function renderActiveRulesTags() {
     if (gameConfig.rules.rule3) {
       activeRulesTags.innerHTML += `<span class="rule-tag">${RULE_DEFINITIONS[3].shortTag}</span>`;
     }
+    if (gameConfig.rules.multiplier) {
+      activeRulesTags.innerHTML += `<span class="rule-tag">${RULE_DEFINITIONS.multiplier.shortTag}</span>`;
+    }
     return;
   }
 
@@ -1750,14 +1996,13 @@ function renderActiveRulesTags() {
   if (gameConfig.rules.rule3) {
     activeRulesTags.innerHTML += `<span class="rule-tag">${RULE_DEFINITIONS[3].shortTag}</span>`;
   }
+  if (gameConfig.rules.multiplier) {
+    activeRulesTags.innerHTML += `<span class="rule-tag">${RULE_DEFINITIONS.multiplier.shortTag}</span>`;
+  }
   Object.keys(gameConfig.dynamicRules || {}).forEach(id => {
     const def = gameConfig.dynamicRules[id];
     if (def && def.shortTag) {
-      let tag = def.shortTag;
-      if (id === 'flux_multiplier' && gameState.roundMultiplier != null) {
-        tag = `Flux ×${Number(gameState.roundMultiplier).toFixed(1)}`;
-      }
-      activeRulesTags.innerHTML += `<span class="rule-tag rule-tag-adaptive">${tag}</span>`;
+      activeRulesTags.innerHTML += `<span class="rule-tag rule-tag-adaptive">${def.shortTag}</span>`;
     }
   });
   if (activeRulesTags.innerHTML === '') {
@@ -1765,15 +2010,83 @@ function renderActiveRulesTags() {
   }
 }
 
-function pickClosestWinners(validChoices, target) {
-  if (!validChoices.length) return [];
+/** Apply inventable DQ filters after classic Rule 1. Mutates players + lists. */
+function applyAdaptiveDisqualifiers(activePlayers, validChoices, disqualifiedIds) {
+  const dyn = gameConfig.dynamicRules || {};
+  if (Object.keys(dyn).length === 0) {
+    return { validChoices, disqualifiedIds };
+  }
+
+  const prevWinnerChoice = (() => {
+    if (!gameState.history.length) return null;
+    const prev = gameState.history[gameState.history.length - 1];
+    if (!prev || prev.winnerId == null) return null;
+    const winnerPlayer = gameConfig.players.find(p => p.id === prev.winnerId);
+    if (!winnerPlayer) return null;
+    const name = winnerPlayer.name;
+    return prev.choices[name];
+  })();
+
+  const stillValid = [];
+  const dq = new Set(disqualifiedIds);
+
+  validChoices.forEach(item => {
+    const p = gameConfig.players.find(pl => pl.id === item.id);
+    if (!p) return;
+    let banned = false;
+    let choice = item.choice;
+
+    if (dyn.floor_ban && choice <= (dyn.floor_ban.params.maxBanned || 10)) banned = true;
+    if (dyn.range_lift && choice < (dyn.range_lift.params.minAllowed || 25)) banned = true;
+    if (dyn.ceiling_cap && choice > (dyn.ceiling_cap.params.maxAllowed || 80)) banned = true;
+    if (dyn.parity_lock) {
+      const needEven = dyn.parity_lock.params.requireEven !== false;
+      if (needEven && choice % 2 !== 0) banned = true;
+      if (!needEven && choice % 2 === 0) banned = true;
+    }
+    if (dyn.anchor_ban && prevWinnerChoice !== null && prevWinnerChoice !== undefined && choice === prevWinnerChoice) {
+      banned = true;
+    }
+
+    if (banned) {
+      p.isDisqualified = true;
+      dq.add(p.id);
+    } else {
+      stillValid.push(item);
+    }
+  });
+
+  return { validChoices: stillValid, disqualifiedIds: [...dq] };
+}
+
+function pickWinnerWithAdaptiveRules(validChoices, target, rule3Triggered) {
+  if (rule3Triggered) return { winnerIds: [], echoInversion: false };
+  if (!validChoices.length) return { winnerIds: [], echoInversion: false };
 
   const ranked = [...validChoices]
     .map(item => ({ ...item, diff: Math.abs(item.choice - target) }))
     .sort((a, b) => a.diff - b.diff);
 
   const minDiff = ranked[0].diff;
-  return ranked.filter(r => r.diff === minDiff).map(r => r.id);
+  const winners = ranked.filter(r => r.diff === minDiff);
+  return { winnerIds: winners.map(r => r.id), echoInversion: false };
+}
+
+function applyLowMajorityTax(activePlayers, stabilityUpdates) {
+  if (!isDynamicRuleActive('low_majority_tax')) return false;
+  const threshold = (gameConfig.dynamicRules.low_majority_tax.params.threshold || 20);
+  const lowPickers = activePlayers.filter(p => p.lastChoice <= threshold);
+  if (lowPickers.length === 0) return false;
+  if (lowPickers.length <= activePlayers.length / 2) return false;
+
+  let hit = false;
+  lowPickers.forEach(p => {
+    p.stability -= 1;
+    if (p.stability < -10) p.stability = -10;
+    stabilityUpdates[p.name] = (stabilityUpdates[p.name] || 0) - 1;
+    hit = true;
+  });
+  return hit;
 }
 
 // Render static layout of player cards inside Arena
@@ -1784,22 +2097,9 @@ function renderArenaNodeCards() {
     card.id = `player-card-${player.id}`;
     card.className = `node-card glass-panel ${player.isAlive ? '' : 'eliminated'}`;
     
-    // Determine subtitle based on type/personality
-    let roleText = 'Human Admin';
-    if (player.type === 'ai') {
-      const pNames = {
-        rationalist: 'AI: Rationalist',
-        analyst: 'AI: Analyst',
-        maverick: 'AI: Maverick',
-        defender: 'AI: Defender'
-      };
-      roleText = pNames[player.personality] || 'AI Core';
-    }
-
     card.innerHTML = `
       <div class="node-header">
         <div class="node-name">${player.name}</div>
-        <div class="node-role">${roleText}</div>
       </div>
       
       <div class="node-value-badge" id="node-val-${player.id}">
@@ -1809,15 +2109,14 @@ function renderArenaNodeCards() {
       <div class="plasma-tube-wrapper">
         <div class="plasma-tube-cap-top"></div>
         <div class="plasma-tube-cylinder">
-          ${characterMarkup(player.character, !player.isAlive || player.stability <= -10)}
           <div class="plasma-fluid theme-${player.theme || 'green'}" id="plasma-fluid-${player.id}"></div>
         </div>
         <div class="plasma-tube-cap-bottom"></div>
         
         <!-- Meltdown overlay -->
         <div class="meltdown-overlay" id="meltdown-overlay-${player.id}" style="display: none;">
-          <div class="meltdown-text">Dead</div>
-          <div class="meltdown-subtext">Stability −10</div>
+          <div class="meltdown-text">Meltdown</div>
+          <div class="meltdown-subtext">Core offline</div>
         </div>
       </div>
 
@@ -1871,12 +2170,6 @@ function updatePlayerLiquidUI(playerId) {
   const existingBubbles = fluid.querySelectorAll('.plasma-bubble');
   existingBubbles.forEach(b => b.remove());
 
-  const figure = card.querySelector('.tube-character');
-  if (figure) {
-    const dead = !player.isAlive || player.stability <= -10;
-    figure.classList.toggle('dead', dead);
-  }
-
   if (player.isAlive) {
     for (let i = 0; i < bubbleCount; i++) {
       const bubble = document.createElement('div');
@@ -1910,8 +2203,10 @@ function handleArenaAction() {
   if (isOnlineClient()) return; // Only the host advances phases online
   playSelectSound();
   
-  if (gameState.phase === 'setup' || gameState.phase === 'arena') {
-    beginInputs();
+  if (gameState.phase === 'arena' && (btnArenaAction.textContent === "Begin Inputs" || btnArenaAction.textContent.includes('Begin'))) {
+    hideMultiplierPopup();
+    gameState.phase = 'input';
+    gatherNextInput();
   } else if (gameState.phase === 'reveal') {
     evaluateRound();
   } else if (gameState.phase === 'meltdown_check') {
@@ -2030,125 +2325,135 @@ function handleLockInput() {
   }
 }
 
-// AI Decision-Making Algorithms (Game Theory)
+// AI Decision-Making (game theory + opponent modelling), three skill levels
+const AI_LEVELS = {
+  //          noise = random wobble, depth = how far ahead it reasons, memory = rounds it remembers,
+  //          uniq = avoids duplicate numbers, duel = plays the 0 vs 100 trap, safe = plays safer near meltdown
+  easy:   { noise: 14, depth: 0.0, memory: 1, uniq: 0.3, duel: 0.0,  safe: 0.0, blunder: 0.18 },
+  medium: { noise: 6,  depth: 0.5, memory: 3, uniq: 0.8, duel: 0.35, safe: 0.5, blunder: 0.05 },
+  hard:   { noise: 2,  depth: 1.0, memory: 5, uniq: 1.0, duel: 0.8,  safe: 1.0, blunder: 0.0 }
+};
+function getAiLevel() {
+  if (isOnlineGame()) return 'hard'; // online rooms and matchmaking always use the strongest AI
+  return AI_LEVELS[gameConfig.aiLevel] ? gameConfig.aiLevel : 'medium';
+}
+function aiRand(spread) { return (Math.random() * 2 - 1) * spread; }
+
 function computeAIChoices() {
-  const activePlayers = gameConfig.players.filter(p => p.isAlive);
-  const numActive = activePlayers.length;
-  
-  // Get history logs for modeling
-  const roundsPlayed = gameState.history.length;
-  let lastTarget = 30; // Default estimate
-  if (roundsPlayed > 0) {
-    lastTarget = gameState.history[roundsPlayed - 1].target;
+  const level = AI_LEVELS[getAiLevel()];
+  const alive = gameConfig.players.filter(p => p.isAlive);
+  const n = alive.length;
+  const hist = gameState.history;
+  const rounds = hist.length;
+  const m = getMultiplier();
+  const aiPlayers = alive.filter(p => p.type !== 'human');
+  const taken = new Set();
+
+  // Per-opponent prediction: recency weighted average of recent picks, rescaled by the
+  // multiplier trend, plus the drift they showed towards the previous target.
+  function predictOpponent(op) {
+    const look = Math.min(level.memory, rounds);
+    if (look === 0) return null;
+    let wSum = 0, vSum = 0, drift = 0, driftN = 0;
+    for (let k = 0; k < look; k++) {
+      const h = hist[rounds - 1 - k];
+      const v = h.choices[op.name];
+      if (v === null || v === undefined) continue;
+      const w = Math.pow(0.6, k);
+      wSum += w; vSum += w * v;
+      const prev = hist[rounds - 2 - k];
+      if (prev && prev.choices[op.name] !== null && prev.choices[op.name] !== undefined) {
+        drift += (v - prev.choices[op.name]) * w; driftN += w;
+      }
+    }
+    if (wSum === 0) return null;
+    let pred = vSum / wSum;
+    const last = hist[rounds - 1];
+    // Players chase the last target: pull the guess towards it (rescaled to this multiplier)
+    const rescaled = last.target * (m / (last.multiplier || 0.8));
+    pred = pred * (1 - 0.35 * level.depth) + rescaled * (0.35 * level.depth);
+    // Keep extrapolating a clear trend
+    if (driftN > 0 && level.depth > 0) pred += (drift / driftN) * 0.5 * level.depth;
+    return Math.max(0, Math.min(100, pred));
   }
 
-  gameConfig.players.forEach(p => {
-    if (!p.isAlive || p.type === 'human') return;
+  // How often an opponent opened with 0 or 1 in recent rounds (for the 0 vs 100 trap)
+  function lowFreq(op) {
+    const look = Math.min(6, rounds);
+    let low = 0, tot = 0;
+    for (let k = 0; k < look; k++) {
+      const v = hist[rounds - 1 - k].choices[op.name];
+      if (v === null || v === undefined) continue;
+      tot++; if (v <= 1) low++;
+    }
+    return tot === 0 ? 0 : low / tot;
+  }
+  function highFreq(op) {
+    const look = Math.min(6, rounds);
+    let hi = 0, tot = 0;
+    for (let k = 0; k < look; k++) {
+      const v = hist[rounds - 1 - k].choices[op.name];
+      if (v === null || v === undefined) continue;
+      tot++; if (v >= 99) hi++;
+    }
+    return tot === 0 ? 0 : hi / tot;
+  }
 
-    let choice = 50;
+  aiPlayers.forEach(p => {
+    const others = alive.filter(o => o.id !== p.id);
+    let choice;
+    let trap = false;
 
-    switch (p.personality) {
-      case 'rationalist': // Nash Solver
-        if (gameState.currentRound === 1) {
-          choice = Math.floor(22 + Math.random() * 10); // Starts low
-        } else {
-          // Plays below the previous target as players adapt down
-          choice = Math.floor(lastTarget * (0.7 + Math.random() * 0.15));
-        }
-
-        // Special 1v1 rule 3 override capability
-        if (numActive === 2 && gameConfig.rules.rule3) {
-          const opponent = activePlayers.find(op => op.id !== p.id);
-          // Guessing if opponent plays 0 based on history
-          let oppChoseZero = false;
-          if (roundsPlayed > 0) {
-            const oppLastChoice = gameState.history[roundsPlayed - 1].choices[opponent.name];
-            oppChoseZero = (oppLastChoice === 0 || oppLastChoice === 1);
-          }
-
-          if (oppChoseZero && Math.random() < 0.3) {
-            choice = 100; // Counter-trap!
-          } else {
-            choice = Math.floor(Math.random() * 3); // Plays extremely low (0, 1, or 2)
-          }
-        }
-        break;
-
-      case 'analyst': // Historical Modeler
-        if (roundsPlayed === 0) {
-          choice = Math.floor(35 + Math.random() * 15);
-        } else {
-          // Model other players' average choice in last 2 rounds
-          let otherSum = 0;
-          let otherCount = 0;
-          const otherActive = activePlayers.filter(op => op.id !== p.id);
-
-          otherActive.forEach(op => {
-            let opSum = 0;
-            let opCount = 0;
-            // Scan last 2 rounds
-            const lookback = Math.min(2, roundsPlayed);
-            for (let r = 0; r < lookback; r++) {
-              const hist = gameState.history[roundsPlayed - 1 - r];
-              const val = hist.choices[op.name];
-              if (val !== null && val !== undefined && !hist.disqualifiedIds.includes(op.id)) {
-                opSum += val;
-                opCount++;
-              }
-            }
-            if (opCount > 0) {
-              otherSum += (opSum / opCount);
-              otherCount++;
-            } else {
-              otherSum += 35; // Default guess
-              otherCount++;
-            }
-          });
-
-          const predictedOtherAvg = otherCount > 0 ? (otherSum / otherCount) : 40;
-          
-          // Solve algebraic equation for myChoice to hit target:
-          // target = ((OtherSum_of_averages + MyChoice) / numActive) * mult
-          // We want MyChoice = target
-          const mult = getRoundMultiplier();
-          const otherSumAverages = predictedOtherAvg * (numActive - 1);
-          const denom = numActive - mult;
-          const computedChoice = denom !== 0
-            ? (otherSumAverages * mult) / denom
-            : predictedOtherAvg;
-          choice = Math.floor(computedChoice);
-        }
-        break;
-
-      case 'maverick': // Aggressive Variant
-        // If high stability, disrupt others by pulling the average up
-        if (p.stability > -5) {
-          choice = Math.floor(60 + Math.random() * 30);
-        } else {
-          // Plays defensively when threatened
-          choice = Math.floor(2 + Math.random() * 18);
-        }
-        
-        // Minor pure randomization factor
-        if (Math.random() < 0.15) {
-          choice = Math.floor(Math.random() * 100);
-        }
-        break;
-
-      case 'defender': // Conservative Target Tracker
-        if (gameState.currentRound === 1) {
-          choice = 35;
-        } else {
-          // Track target and adjust down slightly
-          choice = Math.max(0, Math.floor(lastTarget * 0.9));
-        }
-        break;
-        
-      default:
-        choice = Math.floor(Math.random() * 101);
+    // Round 1 (no history): think two steps ahead. Naive average ~50, each step multiplies by m.
+    if (rounds === 0) {
+      const steps = 1 + level.depth;            // easy 1 step, hard 2 steps
+      choice = 50 * Math.pow(m, steps) + aiRand(level.noise);
+    } else {
+      let sumOthers = 0;
+      others.forEach(o => {
+        const pr = predictOpponent(o);
+        sumOthers += (pr === null ? 50 * m : pr);
+      });
+      // Choose c so that c equals the target: c = m * (sumOthers + c) / n
+      choice = (m * sumOthers) / (n - m);
+      // Others will also move lower next round, so a deeper thinker undercuts slightly
+      choice *= (1 - 0.04 * level.depth);
+      choice += aiRand(level.noise);
     }
 
-    // Clamp values safely
+    // Easy AI sometimes just blunders
+    if (Math.random() < level.blunder) choice = Math.random() * 100;
+
+    // Final duel with the Zero-One Override: 100 beats 0
+    if (n === 2 && gameConfig.rules.rule3 && level.duel > 0) {
+      const opp = others[0];
+      const pLow = lowFreq(opp), pHigh = highFreq(opp);
+      if (pHigh > 0.4) {
+        choice = Math.max(choice, 2 + Math.random() * 3);   // never sit on 0 if they like 100
+      } else if (rounds >= 2 && pLow >= 0.5 && Math.random() < level.duel) {
+        choice = 100; trap = true;                          // they keep opening low: spring the trap
+      } else if (rounds < 2 && Math.random() < level.duel * 0.12) {
+        choice = 100; trap = true;
+      }
+    }
+
+    // Close to meltdown: stop experimenting, stay near the mathematically safest pick
+    if (!trap && p.stability <= -7 && level.safe > 0) {
+      choice = choice * (1 - 0.3 * level.safe) + (m * (rounds ? (hist[rounds - 1].average || 20) : 40)) * 0.3 * level.safe;
+    }
+
+    choice = Math.round(Math.max(0, Math.min(100, choice)));
+
+    // Avoid duplicates with other AIs and with typical human "round number" habits
+    if (!trap && level.uniq > 0 && Math.random() < level.uniq) {
+      const habit = new Set([0, 1, 10, 20, 25, 30, 33, 40, 50, 60, 69, 70, 75, 80, 90, 99, 100]);
+      let tries = 0;
+      while ((taken.has(choice) || (habit.has(choice) && choice > 1 && choice < 99 && Math.random() < 0.7)) && tries < 8) {
+        choice = Math.round(Math.max(0, Math.min(100, choice + (Math.random() < 0.5 ? -1 : 1) * (1 + Math.floor(Math.random() * 3)))));
+        tries++;
+      }
+    }
+    taken.add(choice);
     p.lastChoice = Math.max(0, Math.min(100, choice));
   });
 }
@@ -2165,8 +2470,7 @@ function evaluateRound() {
 
   // 1. Check for Duplicate choices (Disqualification protocol Rule 1)
   // Triggers only when 4 or fewer active nodes remain in the arena
-  // Same-value DQ applies whenever enabled (setup, elimination, or paired with Flux)
-  const rule1Active = !!gameConfig.rules.rule1;
+  const rule1Active = gameConfig.rules.rule1;
 
   if (rule1Active) {
     const choiceCounts = {};
@@ -2192,12 +2496,18 @@ function evaluateRound() {
     });
   }
 
+  // Adaptive inventables only while 3+ nodes remain (duel = classic pair only)
+  if (numActive > 2) {
+    ({ validChoices, disqualifiedIds } = applyAdaptiveDisqualifiers(activePlayers, validChoices, disqualifiedIds));
+  }
+
   // 2. Calculations
   let average = 0;
   let target = 0;
   let winnerId = null;
   let exactMatchHit = false;
-  const roundMult = getRoundMultiplier();
+  let echoInversion = false;
+  let lowTaxHit = false;
 
   // Populate choices summary for log
   gameConfig.players.forEach(p => {
@@ -2207,7 +2517,7 @@ function evaluateRound() {
   if (validChoices.length > 0) {
     const sum = validChoices.reduce((acc, curr) => acc + curr.choice, 0);
     average = sum / validChoices.length;
-    target = average * roundMult;
+    target = average * getMultiplier();
   } else {
     // If everyone is disqualified, average and target are 0
     average = 0;
@@ -2230,16 +2540,29 @@ function evaluateRound() {
   }
 
   let winnerIds = [];
+  // Standard / Echo Inversion winner pick (Echo only with 3+ nodes)
   if (!rule3Triggered) {
-    winnerIds = pickClosestWinners(validChoices, target);
-    winnerId = winnerIds[0] || null;
+    if (numActive > 2) {
+      const pick = pickWinnerWithAdaptiveRules(validChoices, target, rule3Triggered);
+      winnerIds = pick.winnerIds;
+      winnerId = winnerIds[0] || null;
+      echoInversion = pick.echoInversion;
+    } else if (validChoices.length > 0) {
+      const ranked = [...validChoices]
+        .map(item => ({ ...item, diff: Math.abs(item.choice - target) }))
+        .sort((a, b) => a.diff - b.diff);
+      const minDiff = ranked[0].diff;
+      const winners = ranked.filter(r => r.diff === minDiff);
+      winnerIds = winners.map(r => r.id);
+      winnerId = winnerIds[0] || null;
+    }
   } else if (winnerId !== null) {
     winnerIds = [winnerId];
   }
 
   // Precision Spike — not used in final duel (only Same-Value + Override)
-  const rule2Active = gameConfig.rules.rule2 && (numActive <= 3) && (numActive > 2);
-  if (rule2Active && winnerId !== null) {
+  const rule2Active = gameConfig.rules.rule2 && (numActive > 2);
+  if (rule2Active && winnerId !== null && !echoInversion) {
     const winnerChoice = gameConfig.players.find(p => p.id === winnerId).lastChoice;
     // float precision match check
     if (Math.abs(winnerChoice - target) < 0.0001) {
@@ -2286,6 +2609,9 @@ function evaluateRound() {
     }
   });
 
+  lowTaxHit = numActive > 2 && applyLowMajorityTax(activePlayers, stabilityUpdates);
+  if (lowTaxHit) someoneSizzled = true;
+
   // Near-miss calculations
   gameConfig.players.forEach(p => {
     p.nearMiss = false;
@@ -2311,13 +2637,15 @@ function evaluateRound() {
     choices: choicesSummary,
     average: average,
     target: target,
-    multiplier: roundMult,
     winnerId: winnerId,
     winnerIds: winnerIds,
     disqualifiedIds: disqualifiedIds,
     stabilityUpdates: stabilityUpdates,
     exactMatchHit: exactMatchHit,
-    rule3Triggered: rule3Triggered
+    rule3Triggered: rule3Triggered,
+    echoInversion: echoInversion,
+    multiplier: getMultiplier(),
+    lowTaxHit: lowTaxHit
   };
   gameState.history.push(roundRecord);
 
@@ -2352,10 +2680,13 @@ function evaluateRound() {
   updateTensionIntensity();
 
   // Set Arena Instructions based on results
-  let resultText = `Target is ${target.toFixed(2)} (×${Number(roundMult).toFixed(1)}). `;
+  let resultText = `Target is ${target.toFixed(2)}. `;
   if (rule3Triggered) {
     const winnerName = gameConfig.players.find(p => p.id === winnerId).name;
     resultText += `Quantum Override triggered! ${winnerName} (100) overrides (0) and wins! `;
+  } else if (echoInversion && winnerId !== null) {
+    const winnerName = gameConfig.players.find(p => p.id === winnerId).name;
+    resultText += `Echo Inversion: second-closest wins — ${winnerName}. `;
   } else if (winnerIds.length > 0) {
     const winNames = gameConfig.players
       .filter(p => winnerIds.includes(p.id))
@@ -2377,12 +2708,16 @@ function evaluateRound() {
     setTimeout(() => screens.arena.classList.remove('glitch-effect'), 400);
   }
 
+  if (lowTaxHit) {
+    resultText += `Low-Band Cascade Tax applied. `;
+  }
+
   arenaInstructions.textContent = resultText;
-  updateTargetMultiplierLabel();
   
   // Transition Phase to meltdown checks
   gameState.phase = 'meltdown_check';
   btnArenaAction.textContent = "Process Core Meltdowns";
+  showRoundExplainer(roundRecord);
   btnArenaAction.style.display = 'block';
   
   if (isOnlineHost()) {
@@ -2418,7 +2753,7 @@ function plotScaleResults(validChoices, target, disqualifiedIds) {
   // Plot Target
   const targetPlot = document.createElement('div');
   targetPlot.className = 'scale-plot-node target';
-  targetPlot.style.left = `${target}%`;
+  targetPlot.style.left = `${Math.max(0, Math.min(100, target))}%`;
   targetPlot.innerHTML = `
     <div class="scale-plot-label orange-glow">Target: ${target.toFixed(2)}</div>
     <div class="scale-plot-dot"></div>
@@ -2505,68 +2840,93 @@ function prepareNextRoundOrFinish() {
 
     arenaInstructions.textContent = "Critical alert: Core Stability exceeded limits! Triggered coolant overflow purge.";
 
-    const aliveAfter = getAliveCount();
-    let allAdded = [];
-    let analysis = { reasons: [] };
+  }
 
-    if (aliveAfter <= 1) {
-      // Winner only — clear every rule, no notices
-      syncRulesForAliveCount();
-    } else if (aliveAfter === 2) {
-      // Final duel: strip other rules; keep Same-Value if already on; ADD Override if missing
-      allAdded = ensureDuelProtocols();
-      analysis = {
-        reasons: ['Final duel: only Same-Value DQ and Zero-One Override remain active.']
-      };
-      gameState.lastDirectorReason = analysis.reasons[0];
-    } else {
-      // 3+ survivors — normal elimination + adaptive inject
-      const participants = gameConfig.players.filter(p => p.lastChoice !== null);
-      const everyPlayerBelow5 = participants.length > 0 && participants.every(p => p.lastChoice < 5);
-      const isBeforeRound7 = gameState.currentRound < 7;
-      const applyRuleEngine = everyPlayerBelow5 && isBeforeRound7;
+  // Did every player pick 5 or lower in a round before round 8?
+  const roundPlayers = gameConfig.players.filter(p => p.lastChoice !== null);
+  const everyoneLow = roundPlayers.length > 0 && roundPlayers.every(p => p.lastChoice <= 5);
+  if (!gameState.collapse && gameState.currentRound <= 7 && everyoneLow) {
+    gameState.collapse = true;
+  }
 
-      if (applyRuleEngine) {
-        const elimAdded = addEliminationRules(meltdownCount);
-        const adaptive = decideAdaptiveInjections({
-          eliminationCount: meltdownCount,
-          alreadyQueued: elimAdded
-        });
-        allAdded = [...elimAdded, ...adaptive.injected];
-        analysis = adaptive.analysis;
-      } else {
-        // Just add elimination rules otherwise
-        const elimAdded = addEliminationRules(meltdownCount);
-        allAdded = [...elimAdded];
-        analysis = { reasons: [] };
-      }
-    }
+  // Shifting Multiplier switching (repeats the whole match):
+  // every player picked 5 or lower  -> x1.1 to x1.5 each round
+  // every player picked 95 or higher -> back to x0.8
+  const everyoneHigh = roundPlayers.length > 0 && roundPlayers.every(p => p.lastChoice >= 95);
+  if (everyoneLow && gameState.multMode !== 'high') {
+    gameState.multMode = 'high';
+    gameState.multAnnounceRound = 0;
+  } else if (everyoneHigh && gameState.multMode !== 'normal') {
+    gameState.multMode = 'normal';
+    gameConfig.rules.multiplier = false;
+    gameState.multiplier = MULTIPLIER_NORMAL;
+    gameState.multAnnounceRound = gameState.currentRound + 1;
+  }
 
-    if (queueRuleNotices(allAdded, analysis)) return;
+  if (getAliveCount() <= 1) {
+    syncRulesForAliveCount(); // winner only: nothing to announce
   } else {
-    // No meltdown — Engine can still invent if the meta feels finished (3+ nodes only)
-    if (getAliveCount() === 2) {
-      const duelAdded = ensureDuelProtocols();
-      if (queueRuleNotices(duelAdded, {
-        reasons: ['Final duel: only Same-Value DQ and Zero-One Override remain active.']
-      })) return;
-    } else {
-      const participants = gameConfig.players.filter(p => p.lastChoice !== null);
-      const everyPlayerBelow5 = participants.length > 0 && participants.every(p => p.lastChoice < 5);
-      const isBeforeRound7 = gameState.currentRound < 7;
-      const applyRuleEngine = everyPlayerBelow5 && isBeforeRound7;
-
-      if (applyRuleEngine) {
-        const { injected, analysis } = decideAdaptiveInjections({
-          eliminationCount: 0,
-          alreadyQueued: []
-        });
-        if (queueRuleNotices(injected, analysis)) return;
-      }
-    }
+    const added = applyRuleSchedule(gameState.currentRound + 1);
+    renderActiveRulesTags();
+    if (added.length > 0 && queueRuleNotices(added, { reasons: [] })) return;
   }
 
   finishMeltdownAndAdvanceRound();
+}
+
+// Decides which rules should be active after a round. State based, so it also catches several players dying at once.
+// Rules: 1 = Same Number penalty, 2 = Precision Spike (-2), 3 = Zero vs 100, 'multiplier' = multiplier changes every round
+function applyRuleSchedule(nextRound) {
+  const N = gameConfig.nodeCount;      // players at the start of the match
+  const A = getAliveCount();           // players still alive
+  const T = !!gameState.collapse;      // everyone picked 5 or lower in a round before round 8
+  const r = gameConfig.rules;
+  gameState.ruleReasons = gameState.ruleReasons || {};
+  const added = [];
+  const add = (id, key, reason) => {
+    if (r[key]) return;
+    r[key] = true;
+    added.push(id);
+    gameState.ruleReasons[id] = reason;
+  };
+  const collapseWhy = 'Every player picked 5 or lower, so the numbers collapsed.';
+  const lateWhy = 'Round 8 has been reached.';
+  const deathWhy = 'A player was eliminated.';
+
+  // Collapse: Same Number. No collapse: Same Number from round 8.
+  if (T) {
+    add(1, 'rule1', collapseWhy);
+  } else if (nextRound >= 8) {
+    add(1, 'rule1', lateWhy);
+  }
+
+  // Shifting Multiplier follows the mode set by the last round's picks (can switch on and off all match)
+  if (gameState.multMode === 'high') {
+    add('multiplier', 'multiplier', 'Every player picked 5 or lower, so the multiplier jumps to ×1.1–×1.5.');
+  }
+
+  // Elimination rules
+  if (A < N) {
+    if (A <= 2) {
+      add(3, 'rule3', 'Only two players are left.');
+    } else if (N >= 4) {
+      if (T) {
+        // Precision Spike (-2): 4-player game at 3 left, 5-player game at 4 left
+        if (A <= (N === 4 ? 3 : 4)) add(2, 'rule2', deathWhy);
+      } else {
+        add(1, 'rule1', deathWhy);
+      }
+    }
+  }
+  if (A <= 2) r.rule2 = false; // the Precision Spike never runs in the final duel
+  if (A === 2) r.rule1 = true; // final duel: same number always makes both players lose the round
+
+  // Show the simple duel rules once, even if rule 3 was already switched on at the start
+  if (A === 2 && !gameState.duelRulesShown) {
+    gameState.duelRulesShown = true;
+    if (!added.includes(3)) added.push(3);
+  }
+  return added;
 }
 
 function finishMeltdownAndAdvanceRound() {
@@ -2591,6 +2951,7 @@ function finishMeltdownAndAdvanceRound() {
     });
 
     gameState.activeHumanIndex = -1;
+    gameState.phase = 'arena';
 
     roundNumberLcd.textContent = `Round ${gameState.currentRound}`;
 
@@ -2606,31 +2967,8 @@ function finishMeltdownAndAdvanceRound() {
       badge.className = p.isAlive ? 'node-value-badge' : 'node-value-badge disqualified';
     });
 
-    btnArenaAction.style.display = 'none';
     switchScreen('arena');
-
-    // Flux rule: roll a fresh 0.5–1.5 multiplier and announce it before inputs
-    if (isDynamicRuleActive('flux_multiplier') && survivors.length > 2) {
-      rollRoundMultiplier();
-      gameState.phase = 'multiplier_notice';
-      showMultiplierNotice({ announce: true });
-      if (isOnlineHost()) {
-        window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
-      }
-      return;
-    }
-
-    gameState.roundMultiplier = DEFAULT_TARGET_MULTIPLIER;
-    gameState.phase = 'input';
-    updateTargetMultiplierLabel();
-
-    if (isOnlineHost()) {
-      window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
-    }
-
-    if (!isOnlineClient()) {
-      gatherNextInput();
-    }
+    showRoundReady();
   }
 }
 
@@ -2657,8 +2995,8 @@ function declareGameOver(survivors) {
   stopGameMusic();
   syncRulesForAliveCount();
 
-  playWarningSound();
   switchScreen('victory');
+  playEndJingle(winner);
   
   gameState.phase = 'game_over';
   if (isOnlineHost()) {
@@ -2721,7 +3059,7 @@ function renderLogs() {
       </div>
       <div class="log-data-grid">
         <div>Avg: ${record.average.toFixed(1)}</div>
-        <div style="text-align: right;">Mult: ${Number(record.multiplier != null ? record.multiplier : DEFAULT_TARGET_MULTIPLIER).toFixed(1)}</div>
+        <div style="text-align: right;">Mult: ${record.multiplier ? record.multiplier.toFixed(1) : '0.8'}</div>
       </div>
       <div>
         ${choicesHtml}
@@ -3021,10 +3359,18 @@ function triggerRematch() {
   
   gameState.currentRound = 1;
   gameState.history = [];
+  gameState.activeHumanIndex = -1;
+  gameState.collapse = false;
+  gameState.ruleReasons = {};
+  gameState.multiplier = 0.8;
+  gameState.multMode = 'normal';
+  gameState.multAnnounceRound = 0;
+  multiplierPopupShownKey = null;
   gameState.ruleNoticeQueue = [];
   finalRoundStingerPlayed = false;
   
   gameConfig.rules = {
+    multiplier: false,
     rule1: gameConfig.rulesAtStart.rule1,
     rule2: gameConfig.rulesAtStart.rule2,
     rule3: gameConfig.rulesAtStart.rule3
@@ -3032,7 +3378,6 @@ function triggerRematch() {
   gameConfig.dynamicRules = {};
   gameState.directorLastInjectRound = 0;
   gameState.lastDirectorReason = '';
-  gameState.roundMultiplier = DEFAULT_TARGET_MULTIPLIER;
   
   renderActiveRulesTags();
   renderArenaNodeCards();
@@ -3044,9 +3389,8 @@ function triggerRematch() {
   
   lcdAverage.textContent = '--.--';
   lcdTarget.textContent = '--.--';
-  updateTargetMultiplierLabel();
   
-  gameState.phase = 'input';
+  gameState.phase = 'arena'; // wait for Begin Inputs
   lastSyncedPhase = null;
   switchScreen('arena');
   btnAbortGame.style.display = 'block';
@@ -3057,10 +3401,132 @@ function triggerRematch() {
   }
   
   startGameMusic();
+  markExplainerMatch();
 
-  if (!isOnlineClient()) {
-    gatherNextInput();
-  }
+  showRoundReady();
+}
+
+// ---- Round explainer popup: first match only, first 3 rounds ----
+function markExplainerMatch() {
+  let n = 0;
+  try {
+    n = parseInt(localStorage.getItem('quantum_core_matches_started') || '0', 10) || 0;
+    localStorage.setItem('quantum_core_matches_started', String(n + 1));
+  } catch (e) {}
+  explainerMatch = (n === 0);
+}
+
+function hideRoundExplainer() {
+  const m = document.getElementById('round-explainer-modal');
+  if (m) m.style.display = 'none';
+}
+
+function joinNames(list) {
+  if (list.length <= 1) return list.join('');
+  return list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1];
+}
+
+function showRoundExplainer(rec) {
+  if (!explainerMatch || !rec || rec.round > 3) return;
+  const modal = document.getElementById('round-explainer-modal');
+  if (!modal) return;
+  setTimeout(() => {
+    if (gameState.phase !== 'meltdown_check') return; // moved on already
+    document.getElementById('explainer-title').textContent = `ROUND ${rec.round} RESULT`;
+    document.getElementById('ex-average').textContent = rec.average.toFixed(2);
+    document.getElementById('ex-target').textContent = rec.target.toFixed(2);
+    const mult = rec.multiplier || 0.8;
+    document.getElementById('ex-mult').textContent = mult.toFixed(1);
+    document.getElementById('ex-pct').textContent = Math.round(mult * 100) + '%';
+
+    const line = document.getElementById('ex-winner-line');
+    line.textContent = '';
+    const add = (text, strong) => {
+      if (strong) {
+        const b = document.createElement('strong');
+        b.textContent = text;
+        line.appendChild(b);
+      } else {
+        line.appendChild(document.createTextNode(text));
+      }
+    };
+    const winners = gameConfig.players.filter(p => (rec.winnerIds || []).includes(p.id));
+    const names = joinNames(winners.map(p => p.name));
+    const picks = winners.map(p => p.lastChoice).filter((v, i, a) => v !== null && a.indexOf(v) === i);
+
+    if (winners.length && rec.rule3Triggered) {
+      add('Zero vs 100 rule: ');
+      add(names, true);
+      add(' picked 100 against 0, so they win the round.');
+    } else if (winners.length && rec.echoInversion) {
+      add('Echo Inversion rule: the second-closest player wins, which is ');
+      add(names, true);
+      add('.');
+    } else if (winners.length) {
+      add(winners.length > 1 ? 'The closest to the target are ' : 'The closest to the target is ');
+      add(names, true);
+      if (picks.length === 1) add(` (picked ${picks[0]})`);
+      add('.');
+    } else {
+      add('Nobody wins this round, because every player was disqualified.');
+    }
+    modal.style.display = 'flex';
+  }, 2200);
+}
+
+function setupExplainer() {
+  bindClick(document.getElementById('btn-close-explainer'), () => {
+    playSelectSound();
+    hideRoundExplainer();
+  });
+}
+
+// Welcome screen: ask for the player's name, then show the how-to-play popup
+function setupNameGate() {
+  const gate = document.getElementById('name-gate');
+  const input = document.getElementById('player-name-input');
+  const btn = document.getElementById('btn-name-continue');
+  const err = document.getElementById('name-gate-error');
+  if (!gate || !input || !btn) return;
+
+  let saved = '';
+  try { saved = localStorage.getItem('quantum_core_player_name') || ''; } catch (e) {}
+  input.value = saved;
+
+  const submit = () => {
+    const n = input.value.trim().slice(0, 20);
+    if (!n) { err.textContent = 'Please enter your name to continue.'; input.focus(); return; }
+    if (/^AI\s*\d+$/i.test(n)) { err.textContent = 'That name is reserved for computer players.'; input.focus(); return; }
+    if (QCNames.isBlocked(n)) { err.textContent = 'Please choose a different name.'; input.focus(); return; }
+    err.textContent = '';
+    playerName = n;
+    try {
+      localStorage.setItem('quantum_core_player_name', n);
+      localStorage.setItem('quantum_core_active_profile', n);
+    } catch (e) {}
+    ['host-player-name', 'join-player-name'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = n;
+    });
+    if (window.Network) window.Network.setDisplayName(n);
+    refreshSeatNames();
+    const row0 = document.getElementById('node-name-0');
+    const type0 = document.getElementById('node-type-0');
+    if (row0 && type0 && type0.value === 'human') { row0.value = n; updateNodeRowProfileDetails(0); }
+    gate.style.display = 'none';
+    playSelectSound();
+    let seenRules = false;
+    try { seenRules = localStorage.getItem('quantum_core_rules_seen') === '1'; } catch (e) {}
+    if (!seenRules && protocolsModal) {
+      protocolsModal.style.display = 'flex';
+      try { localStorage.setItem('quantum_core_rules_seen', '1'); } catch (e) {}
+    }
+  };
+
+  btn.addEventListener('click', submit);
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+  gate.style.display = 'flex';
+  setTimeout(() => input.focus(), 60);
 }
 
 // Launch application on DOM Load

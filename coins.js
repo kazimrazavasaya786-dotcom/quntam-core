@@ -1,0 +1,678 @@
+// coins.js - Coin economy, shop and cosmetics for Quantum Core: Stability Arena
+// Watches the game from the outside (reads gameConfig / gameState), so script.js needs no edits.
+// Wallets are stored per player name in localStorage. Cosmetic only; no gameplay advantage.
+(function () {
+  'use strict';
+
+  const WALLET_KEY = 'quantum_core_wallet';
+  const ACTIVE_KEY = 'quantum_core_active_profile';
+
+  // Ranked (Play Online) economy: everyone pays 25 when the match starts, only the winner gets paid back.
+  // Net result: 3 players +25 / -25, 4 players +50 / -25, 5 players +75 / -25. No other coins move in online matches.
+  const RANKED = { fee: 25, prize: { 3: 50, 4: 75, 5: 100 } };
+  const EARN = { survive: 1, roundWin: 3, finish: 5, matchWin: 20, streakStep: 5, streakCap: 25 };
+
+  // Anti-farming rules for local and friends matches (Play Online is not affected)
+  const FARM = {
+    dailyCap: 100,                                  // most coins one name can earn per day outside Play Online
+    botPay: { easy: 0.25, medium: 0.5, hard: 1 },   // share of rewards when bots are in the match
+    minRounds: 3,                                   // match must last this many rounds to pay finish/win rewards
+    repeatPay: [1, 0.5, 0.25, 0]                    // same group again today: 1st, 2nd, 3rd, 4th+ match
+  };
+
+  const CATS = [
+    { id: 'plasma', label: 'Plasma' },
+    { id: 'halo', label: 'Halos' },
+    { id: 'burst', label: 'Bursts' },
+    { id: 'core', label: 'Reactor' },
+    { id: 'title', label: 'Titles' }
+  ];
+
+  const ITEMS = {
+    plasma: [
+      { id: 'green', name: 'Green Core', price: 0, css: '#39ff14', note: 'Default' },
+      { id: 'cyan', name: 'Cyan Plasma', price: 50, css: '#00e5ff', note: 'Also unlocked by 1 win' },
+      { id: 'purple', name: 'Purple Void', price: 120, css: '#9333ea', note: 'Also unlocked by 3 wins' },
+      { id: 'orange', name: 'Orange Fire', price: 200, css: '#ff4c29', note: 'Also unlocked by 5 wins' },
+      { id: 'red', name: 'Red Fusion', price: 300, css: '#ff073a', note: 'Also unlocked by 7 wins' },
+      { id: 'gold', name: 'Gold Overlord', price: 600, css: '#ffd700', note: 'Also unlocked by 10 wins' }
+    ],
+    halo: [
+      { id: 'spin', name: 'Spin Ring', price: 0, note: 'Default round-win ring' },
+      { id: 'double', name: 'Double Ring', price: 150, note: 'Two counter-rotating rings' },
+      { id: 'flame', name: 'Flame Ring', price: 250, note: 'A burning ring that sheds embers' }
+    ],
+    burst: [
+      { id: 'sparks', name: 'Sparks', price: 0, note: 'Default' },
+      { id: 'confetti', name: 'Confetti', price: 100, note: 'Colorful paper rain' },
+      { id: 'stars', name: 'Stars', price: 180, note: 'Glittering star shapes' },
+      { id: 'lightning', name: 'Lightning', price: 300, note: 'Branching electric bolts' }
+    ],
+    core: [
+      { id: 'cyan', name: 'Cyan', price: 0, css: '#00e5ff', hex: 0x00e5ff, note: 'Default' },
+      { id: 'violet', name: 'Violet', price: 150, css: '#9d4dff', hex: 0x9d4dff, note: 'Background reactor color' },
+      { id: 'amber', name: 'Amber', price: 150, css: '#ffb000', hex: 0xffb000, note: 'Background reactor color' },
+      { id: 'magenta', name: 'Magenta', price: 200, css: '#ff2bd6', hex: 0xff2bd6, note: 'Background reactor color' },
+      { id: 'rainbow', name: 'Rainbow Cycle', price: 500, css: 'linear-gradient(135deg,#ff3b3b,#ffd23f,#39ff14,#00e5ff,#9d4dff,#ff2bd6)', hex: 'rainbow', note: 'Slowly cycles every color' }
+    ],
+    title: [
+      { id: 'rookie', name: 'Rookie Node', price: 40, note: 'Shown under your name' },
+      { id: 'rationalist', name: 'Rationalist', price: 80, note: 'Shown under your name' },
+      { id: 'mindreader', name: 'Mind Reader', price: 150, note: 'Shown under your name' },
+      { id: 'overlord', name: 'Core Overlord', price: 400, note: 'Shown under your name' }
+    ]
+  };
+
+  const EARN_TEXT = '+1 per round survived, +3 per round won, +5 for finishing a match, +20 for winning it plus +5 per win already in your streak (bonus capped at +25). ' +
+    'Limits: up to ' + FARM.dailyCap + ' coins per day from local and friends matches. Bots pay 25% (Easy), 50% (Medium) or 100% (Hard). ' +
+    'Finish and win rewards need at least ' + FARM.minRounds + ' rounds. Playing the same group again on the same day pays 50%, then 25%, then nothing. ' +
+    'Only your own profile earns.' + (typeof ONLINE_QUEUE_ENABLED !== 'undefined' && ONLINE_QUEUE_ENABLED ? ' Play Online has no daily limit.' : '');
+
+  /* ---------------- Wallet storage ---------------- */
+  let wallet = { v: 1, p: {} };
+  try {
+    const raw = localStorage.getItem(WALLET_KEY);
+    if (raw) { const w = JSON.parse(raw); if (w && w.p) wallet = w; }
+  } catch (e) { /* private mode or blocked storage: wallet lives in memory only */ }
+
+  function save() { try { localStorage.setItem(WALLET_KEY, JSON.stringify(wallet)); } catch (e) {} }
+  function blank() {
+    return {
+      coins: 0, earned: 0,
+      owned: { plasma: [], halo: ['spin'], burst: ['sparks'], core: ['cyan'], title: [] },
+      eq: { halo: 'spin', burst: 'sparks', core: 'cyan', title: '' }
+    };
+  }
+  function peek(name) { return wallet.p[name] || null; }
+
+  /* ---------------- Server wallet (server.js / Supabase) ---------------- */
+  // Only active when server.js has a Supabase URL and key; otherwise everything stays offline.
+  const S = () => (window.Server && window.Server.enabled ? window.Server : null);
+  let chain = Promise.resolve();   // server calls run one after another so balances never arrive out of order
+  function queue(fn) { chain = chain.then(fn).catch(() => {}); return chain; }
+  // Copy the server's wallet into the local cache, which is what the shop and the coin chip show
+  function applyServer(w, name) {
+    if (!w) return w;
+    const a = acct(name || activeName());
+    const b = blank();
+    a.coins = w.coins; a.earned = w.earned;
+    a.owned = Object.assign(b.owned, w.owned || {});
+    a.eq = Object.assign(b.eq, w.eq || {});
+    save();
+    updateChip(true);
+    return w;
+  }
+  function syncWallet() {
+    const s = S();
+    if (s) queue(() => s.wallet(activeName()).then((w) => applyServer(w)));
+  }
+  function acct(name) {
+    if (!wallet.p[name]) wallet.p[name] = blank();
+    const a = wallet.p[name], b = blank();
+    a.owned = Object.assign({}, b.owned, a.owned);
+    a.eq = Object.assign({}, b.eq, a.eq);
+    if (typeof a.coins !== 'number') a.coins = 0;
+    if (typeof a.earned !== 'number') a.earned = 0;
+    return a;
+  }
+
+  /* ---------------- Identity ---------------- */
+  function mode() { return window.Network ? window.Network.getMode() : 'local'; }
+  function activeName() {
+    if (mode() !== 'local') return (window.Network.getDisplayName() || 'Node');
+    let n = null;
+    try { n = localStorage.getItem(ACTIVE_KEY); } catch (e) {}
+    if (n) return n;
+    const el = document.getElementById('node-name-0');
+    return (el && el.value.trim()) || 'Node 1';
+  }
+  function cleanName(s) { return String(s || '').trim().slice(0, 20); }
+
+  // Humans on this device who can earn coins. Online, only your own seat counts.
+  function eligible() {
+    if (typeof gameConfig === 'undefined' || !gameConfig.players) return [];
+    if (gameConfig.ranked) return [];   // Play Online: only the entry fee and winner payout, no extra earnings
+    // Only your own profile earns: no extra coins for adding more human seats on one device
+    const me = activeName();
+    return gameConfig.players.filter((p) => p.type === 'human' && p.name === me);
+  }
+
+  /* ---------------- Anti-farming ---------------- */
+  function today() {
+    const d = new Date();
+    return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+  }
+  // Daily record per name: coins earned today and how many matches with each group
+  function dayRec(a) {
+    const t = today();
+    if (!a.day || a.day.d !== t) a.day = { d: t, n: 0, groups: {} };
+    if (!a.day.groups) a.day.groups = {};
+    return a.day;
+  }
+  function groupKey(name) {
+    return gameConfig.players.filter((p) => p.name !== name)
+      .map((p) => (p.type === 'human' ? 'h:' + p.name : 'bot')).sort().join('|');
+  }
+  // Pay rate for this match, worked out once when the first reward comes in
+  let matchRate = {};
+  function rateFor(name) {
+    if (matchRate[name] !== undefined) return matchRate[name];
+    let r = 1;
+    if (gameConfig.players.some((p) => p.type !== 'human')) {
+      const lvl = mode() !== 'local' ? 'hard' : (gameConfig.aiLevel || 'medium');   // online rooms always use hard bots
+      r *= FARM.botPay[lvl] !== undefined ? FARM.botPay[lvl] : 0.5;
+    }
+    const seen = dayRec(acct(name)).groups[groupKey(name)] || 0;
+    r *= FARM.repeatPay[Math.min(seen, FARM.repeatPay.length - 1)];
+    matchRate[name] = r;
+    return r;
+  }
+  function countMatch(name) {
+    const day = dayRec(acct(name)), k = groupKey(name);
+    day.groups[k] = (day.groups[k] || 0) + 1;
+    save();
+  }
+  const capNoticeShown = {};
+  // Applies the match rate and the daily cap; returns the whole coins to give now
+  function limited(name, raw) {
+    const a = acct(name), day = dayRec(a);
+    a.frac = (a.frac || 0) + raw * rateFor(name);
+    let give = Math.floor(a.frac + 1e-9);
+    a.frac -= give;
+    const left = Math.max(0, FARM.dailyCap - day.n);
+    if (give > left) { give = left; a.frac = 0; }
+    day.n += give;
+    if (left === 0 && raw > 0 && capNoticeShown[name] !== day.d) {
+      capNoticeShown[name] = day.d;
+      popup(null, 'coin-chip', 'Daily limit', (typeof ONLINE_QUEUE_ENABLED !== 'undefined' && ONLINE_QUEUE_ENABLED) ? 'Play Online for more coins' : 'Come back tomorrow for more', 'loss');
+    }
+    save();
+    return give;
+  }
+
+  /* ---------------- Hooks into existing profile / theme code ---------------- */
+  const origGetProfile = typeof window.getProfile === 'function' ? window.getProfile : null;
+  const origUnlocked = typeof window.getUnlockedThemes === 'function' ? window.getUnlockedThemes : null;
+
+  if (origGetProfile) {
+    // Tag each returned profile with its owner's name (non-enumerable, so saves are unaffected)
+    window.getProfile = function (name) {
+      const p = origGetProfile(name);
+      try { Object.defineProperty(p, '__name', { value: name, enumerable: false, configurable: true }); } catch (e) {}
+      return p;
+    };
+  }
+  if (origUnlocked) {
+    // Bought plasma colors join the colors unlocked by winning
+    window.getUnlockedThemes = function (profile) {
+      const list = origUnlocked(profile);
+      const a = profile && profile.__name ? peek(profile.__name) : null;
+      if (!a || !a.owned.plasma.length) return list;
+      const have = new Set(list.map((t) => t.value));
+      const out = list.slice();
+      ITEMS.plasma.forEach((it) => {
+        if (a.owned.plasma.includes(it.id) && !have.has(it.id)) out.push({ value: it.id, name: it.name });
+      });
+      const order = ITEMS.plasma.map((i) => i.id);
+      out.sort((x, y) => order.indexOf(x.value) - order.indexOf(y.value));
+      return out;
+    };
+  }
+  function refreshNodeRows() {
+    if (typeof updateNodeRowProfileDetails !== 'function' || typeof gameConfig === 'undefined') return;
+    for (let i = 0; i < (gameConfig.nodeCount || 0); i++) {
+      try { updateNodeRowProfileDetails(i); } catch (e) {}
+    }
+  }
+
+  /* ---------------- Ownership helpers ---------------- */
+  function findItem(cat, id) { return (ITEMS[cat] || []).find((i) => i.id === id); }
+  function isOwned(name, cat, it) {
+    if (it.price === 0) return true;
+    const a = peek(name);
+    if (a && a.owned[cat] && a.owned[cat].includes(it.id)) return true;
+    if (cat === 'plasma' && origUnlocked && window.getProfile) {
+      return origUnlocked(window.getProfile(name)).some((t) => t.value === it.id);
+    }
+    return false;
+  }
+  function isEquipped(name, cat, it) {
+    if (cat === 'plasma') return (window.getProfile ? window.getProfile(name).selectedTheme : 'green') === it.id;
+    const a = peek(name);
+    return (a ? a.eq : blank().eq)[cat] === it.id;
+  }
+  function equippedFor(name) {
+    const a = peek(name);
+    return a ? a.eq : blank().eq;
+  }
+
+  /* ---------------- Sound ---------------- */
+  let lastChing = 0;
+  function ching() {
+    const now = Date.now();
+    if (now - lastChing < 120) return;
+    lastChing = now;
+    if (typeof canPlayAudio !== 'function' || !canPlayAudio()) return;
+    try {
+      const a = window.quantumAudio; a.init();
+      const c = a.ctx; if (!c) return;
+      if (c.state === 'suspended') c.resume();
+      [988, 1319].forEach((f, i) => {
+        const o = c.createOscillator(), g = c.createGain(), t = c.currentTime + i * 0.07;
+        o.type = 'square'; o.frequency.value = f;
+        g.gain.setValueAtTime(0.0001, t);
+        g.gain.exponentialRampToValueAtTime(0.05, t + 0.01);
+        g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+        o.connect(g); g.connect(c.destination); o.start(t); o.stop(t + 0.2);
+      });
+    } catch (e) {}
+  }
+
+  /* ---------------- DOM: coin chip, popups, shop ---------------- */
+  document.body.classList.add('has-coins');
+
+  const chip = document.createElement('button');
+  chip.type = 'button'; chip.id = 'coin-chip'; chip.className = 'coin-chip';
+  chip.title = 'Open the coin shop';
+  chip.innerHTML = '<i class="coin-ico"></i><span id="coin-chip-val">0</span><small id="coin-chip-name"></small><em class="coin-chip-shop">Shop</em>';
+  chip.setAttribute('aria-label', 'Open the coin shop');
+  document.body.appendChild(chip);
+  const chipVal = chip.querySelector('#coin-chip-val');
+  const chipName = chip.querySelector('#coin-chip-name');
+
+  let shown = 0, shownFor = null, tweenId = 0;
+  function updateChip(bump) {
+    const name = activeName();
+    const a = peek(name), target = a ? a.coins : 0;
+    chipName.textContent = name;
+    if (shownFor !== name) { shownFor = name; shown = target; chipVal.textContent = target; return; }
+    if (shown === target) return;
+    const from = shown, t0 = performance.now(), dur = 500;
+    cancelAnimationFrame(tweenId);
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / dur);
+      shown = Math.round(from + (target - from) * k);
+      chipVal.textContent = shown;
+      if (k < 1) tweenId = requestAnimationFrame(step);
+    };
+    tweenId = requestAnimationFrame(step);
+    if (bump) { chip.classList.remove('bump'); void chip.offsetWidth; chip.classList.add('bump'); }
+  }
+
+  const stacks = {};
+  function popup(playerId, anchorId, text, label, cls) {
+    let rc = null;
+    if (playerId != null) {
+      const w = document.querySelector('#player-card-' + playerId + ' .plasma-tube-wrapper');
+      if (w) rc = w.getBoundingClientRect();
+    }
+    if (!rc && anchorId) {
+      const el = document.getElementById(anchorId);
+      if (el) rc = el.getBoundingClientRect();
+    }
+    if (!rc) rc = { left: innerWidth / 2 - 20, top: innerHeight / 2, width: 40, height: 0 };
+    const key = playerId != null ? 'p' + playerId : anchorId || 'x';
+    const n = stacks[key] = (stacks[key] || 0) + 1;
+    setTimeout(() => { stacks[key] = Math.max(0, (stacks[key] || 1) - 1); }, 700);
+    const el = document.createElement('div');
+    el.className = 'coin-pop' + (cls ? ' ' + cls : '');
+    el.innerHTML = '<i class="coin-ico"></i>' + text + (label ? '<small>' + label + '</small>' : '');
+    el.style.left = (rc.left + rc.width / 2) + 'px';
+    el.style.top = (rc.top + Math.min(rc.height * 0.25, 60) - (n - 1) * 26) + 'px';
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 1600);
+  }
+
+  const shop = document.createElement('div');
+  shop.id = 'shop-modal'; shop.className = 'turn-overlay shop-modal'; shop.style.display = 'none'; shop.style.zIndex = '200';
+  shop.innerHTML =
+    '<div class="glass-panel shop-panel" role="dialog" aria-label="Coin shop">' +
+      '<div class="turn-instruction shop-title">COIN SHOP</div>' +
+      '<div class="shop-top">' +
+        '<label class="shop-profile">Profile <input type="text" id="shop-profile" list="shop-profiles" maxlength="20" autocomplete="off"><datalist id="shop-profiles"></datalist></label>' +
+        '<div class="shop-balance"><i class="coin-ico"></i><b id="shop-balance">0</b></div>' +
+      '</div>' +
+      '<div class="shop-tabs" id="shop-tabs"></div>' +
+      '<div class="shop-msg" id="shop-msg" aria-live="polite"></div>' +
+      '<div class="shop-grid" id="shop-grid"></div>' +
+      '<p class="shop-earn"><b>How to earn:</b> ' + EARN_TEXT + '</p>' +
+      '<button type="button" id="shop-close" class="btn btn-center">Close Shop</button>' +
+    '</div>';
+  document.body.appendChild(shop);
+
+  const shopTabs = shop.querySelector('#shop-tabs');
+  const shopGrid = shop.querySelector('#shop-grid');
+  const shopMsg = shop.querySelector('#shop-msg');
+  const shopProfile = shop.querySelector('#shop-profile');
+  let tab = 'plasma', msgTimer = 0;
+
+  function say(text, bad) {
+    shopMsg.textContent = text;
+    shopMsg.className = 'shop-msg' + (bad ? ' bad' : '');
+    clearTimeout(msgTimer);
+    msgTimer = setTimeout(() => { shopMsg.textContent = ''; }, 2600);
+  }
+
+  function previewHTML(cat, it) {
+    if (cat === 'plasma') return '<div class="shop-prev prev-tube" style="--c:' + it.css + '"></div>';
+    if (cat === 'halo') return '<div class="shop-prev prev-halo halo-' + it.id + '"></div>';
+    if (cat === 'burst') return '<div class="shop-prev prev-burst burst-' + it.id + '"></div>';
+    if (cat === 'core') return '<div class="shop-prev prev-core" style="background:' + it.css + '"></div>';
+    return '<div class="shop-prev prev-title">' + it.name + '</div>';
+  }
+
+  function renderShop() {
+    const name = activeName(), a = peek(name), coins = a ? a.coins : 0;
+    shop.querySelector('#shop-balance').textContent = coins;
+    shopProfile.value = name;
+    shopProfile.disabled = mode() !== 'local';
+
+    const names = new Set(Object.keys(wallet.p));
+    try { Object.keys(JSON.parse(localStorage.getItem('quantum_core_profiles') || '{}')).forEach((n) => names.add(n)); } catch (e) {}
+    shop.querySelector('#shop-profiles').innerHTML = Array.from(names).map((n) => '<option value="' + n.replace(/"/g, '&quot;') + '">').join('');
+
+    shopTabs.innerHTML = CATS.map((c) =>
+      '<button type="button" class="btn ' + (c.id === tab ? '' : 'btn-secondary') + ' shop-tab" data-tab="' + c.id + '">' + c.label + '</button>').join('');
+
+    shopGrid.innerHTML = ITEMS[tab].map((it) => {
+      const owned = isOwned(name, tab, it), eqd = isEquipped(name, tab, it);
+      let btn;
+      if (owned && eqd) {
+        btn = tab === 'title'
+          ? '<button type="button" class="btn btn-secondary" data-act="remove" data-cat="' + tab + '" data-id="' + it.id + '">Remove</button>'
+          : '<button type="button" class="btn btn-secondary" disabled>Equipped</button>';
+      } else if (owned) {
+        btn = '<button type="button" class="btn" data-act="equip" data-cat="' + tab + '" data-id="' + it.id + '">Equip</button>';
+      } else {
+        const can = coins >= it.price;
+        btn = '<button type="button" class="btn ' + (can ? '' : 'btn-secondary') + '" data-act="buy" data-cat="' + tab + '" data-id="' + it.id + '"' + (can ? '' : ' aria-disabled="true"') + '><i class="coin-ico"></i>' + it.price + '</button>';
+      }
+      return '<div class="shop-item' + (eqd ? ' is-equipped' : '') + (owned ? ' is-owned' : '') + '">' +
+        previewHTML(tab, it) +
+        '<div class="shop-item-name">' + it.name + '</div>' +
+        '<div class="shop-item-note">' + (it.note || '') + '</div>' + btn + '</div>';
+    }).join('');
+  }
+
+  function equip(name, cat, id) {
+    const a = acct(name);
+    if (cat === 'plasma') {
+      if (typeof updateProfileStats === 'function') updateProfileStats(name, { selectedTheme: id });
+      refreshNodeRows();
+    } else {
+      a.eq[cat] = id;
+      const srv = S();
+      if (srv) queue(() => srv.equip(cat, id).then((w) => applyServer(w, name)));
+    }
+    save();
+  }
+
+  function buy(name, cat, id) {
+    const it = findItem(cat, id), a = acct(name);
+    if (!it || isOwned(name, cat, it)) return;
+    if (a.coins < it.price) { say('Not enough coins. You need ' + (it.price - a.coins) + ' more.', true); return; }
+    const srv = S();
+    if (srv) {
+      // Server wallet: the server checks the price and takes the coins
+      queue(() => srv.buy(cat, id).then((w) => {
+        applyServer(w, name);
+        if (cat === 'plasma') equip(name, cat, id);   // plasma colors are equipped on the profile, not the wallet
+        renderShop();
+        if (typeof applyTitles === 'function') applyTitles();
+        ching();
+        say(it.name + ' unlocked and equipped.');
+      }).catch((e) => { say(e.message, true); syncWallet(); }));
+      return;
+    }
+    a.coins -= it.price;
+    a.owned[cat].push(it.id);
+    save();
+    equip(name, cat, id);
+    updateChip(false);
+    ching();
+    say(it.name + ' unlocked and equipped.');
+  }
+
+  shopGrid.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-act]');
+    if (!b || b.disabled) return;
+    const name = activeName(), cat = b.dataset.cat, id = b.dataset.id, act = b.dataset.act;
+    if (act === 'buy') buy(name, cat, id);
+    else if (act === 'equip') { equip(name, cat, id); say('Equipped.'); }
+    else if (act === 'remove') { equip(name, cat, ''); say('Title removed.'); }
+    renderShop();
+    if (typeof applyTitles === 'function') applyTitles();
+  });
+  shopTabs.addEventListener('click', (e) => {
+    const b = e.target.closest('button[data-tab]');
+    if (b) { tab = b.dataset.tab; renderShop(); }
+  });
+  shopProfile.addEventListener('change', () => {
+    const n = cleanName(shopProfile.value);
+    if (!n) { renderShop(); return; }
+    try { localStorage.setItem(ACTIVE_KEY, n); } catch (e) {}
+    updateChip(false);
+    renderShop();
+  });
+
+  function openShop() { shop.style.display = 'flex'; renderShop(); }
+  function closeShop() { shop.style.display = 'none'; refreshNodeRows(); }
+  chip.addEventListener('click', openShop);
+  shop.querySelector('#shop-close').addEventListener('click', closeShop);
+  shop.addEventListener('click', (e) => { if (e.target === shop) closeShop(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && shop.style.display !== 'none') closeShop(); });
+
+  // Victory-screen summary
+  const summary = document.createElement('div');
+  summary.id = 'coin-summary'; summary.className = 'coin-summary'; summary.style.display = 'none';
+  const rematch = document.getElementById('victory-rematch-panel');
+  if (rematch && rematch.parentNode) rematch.parentNode.insertBefore(summary, rematch);
+  let matchEarn = {};
+  function renderSummary() {
+    if (ranked && typeof gameConfig !== 'undefined' && gameConfig.ranked) {
+      const net = ranked.net || 0;
+      summary.innerHTML = '<i class="coin-ico"></i> ' + (ranked.pending
+        ? 'Online result: waiting for the other players to confirm the winner...'
+        : ranked.unconfirmed
+          ? 'Online result: not confirmed yet. Your coins update once the other players report.'
+          : 'Online result: ' + (net >= 0 ? '+' : '') + net + ' coins');
+      summary.style.display = 'flex';
+      return;
+    }
+    const parts = Object.keys(matchEarn).map((n) => n + ' +' + matchEarn[n]);
+    if (!parts.length) { summary.style.display = 'none'; return; }
+    summary.innerHTML = '<i class="coin-ico"></i> Coins earned: ' + parts.join(', ');
+    summary.style.display = 'flex';
+  }
+
+  // Titles shown on the arena cards
+  function applyTitles() {
+    if (typeof gameConfig === 'undefined' || !gameConfig.players) return;
+    gameConfig.players.forEach((p) => {
+      if (p.type !== 'human') return;
+      const a = peek(p.name);
+      if (!a || !a.eq.title) return;
+      const it = findItem('title', a.eq.title);
+      const role = document.querySelector('#player-card-' + p.id + ' .node-header');
+      if (!role || !it || role.querySelector('.node-title')) return;
+      const s = document.createElement('span');
+      s.className = 'node-title'; s.textContent = it.name;
+      role.appendChild(s);
+    });
+  }
+  const nodesEl = document.getElementById('nodes-container');
+  if (nodesEl && window.MutationObserver) new MutationObserver(applyTitles).observe(nodesEl, { childList: true });
+  window.applyTitles = applyTitles;
+
+  /* ---------------- Ranked wallet actions ---------------- */
+  let ranked = null;            // { me, paid, settled, size } for the current ranked match
+  const rankedSeen = {};
+
+  function spend(name, amount) {
+    const a = acct(name), t = Math.min(a.coins, amount);
+    a.coins -= t; save();
+    updateChip(false);
+    popup(null, 'coin-chip', '-' + t, 'Entry fee', 'loss');
+    return t;
+  }
+  function credit(name, amount, label) {
+    if (!amount) return;
+    const a = acct(name);
+    a.coins += amount; save();
+    if (name === activeName()) updateChip(true);
+    popup(null, 'victory-winner-name', '+' + amount, label);
+    ching();
+  }
+  // Server wallet: every player reports who won; the server pays once more than half agree.
+  // Reporting again is safe, so we ask every few seconds until the match is settled.
+  function serverSettle(r, winnerName) {
+    const srv = S();
+    let tries = 0;
+    r.pending = true; renderSummary();
+    const finish = (res) => {
+      r.pending = false;
+      r.unconfirmed = !(res && res.settled);
+      if (res) {
+        applyServer(res, r.me);
+        r.net = res.coins - r.before;
+        if (res.settled && res.result === r.me) { popup(null, 'coin-chip', '+' + (r.net + r.paid), 'Winner payout'); ching(); }
+        else if (res.settled && res.result === 'VOID') popup(null, 'coin-chip', '+' + r.paid, 'Match cancelled, fee refunded');
+      }
+      renderSummary();
+    };
+    const attempt = () => srv.report(r.matchId, winnerName).then((res) => {
+      if (res.settled || ++tries >= 12) finish(res);
+      else setTimeout(attempt, 2500);
+    }).catch(() => {
+      if (++tries >= 12) finish(null); else setTimeout(attempt, 2500);
+    });
+    queue(attempt);
+  }
+  function refundRanked() {
+    if (!ranked || ranked.settled) return;
+    ranked.settled = true;
+    if (S()) { serverSettle(ranked, null); return; }   // cancelled: the players vote to refund
+    if (ranked.paid > 0) {
+      const a = acct(ranked.me);
+      a.coins += ranked.paid; save();
+      updateChip(true);
+      popup(null, 'coin-chip', '+' + ranked.paid, 'Match cancelled, fee refunded');
+    }
+  }
+
+  /* ---------------- Awarding ---------------- */
+  function award(name, amount, label, playerId, anchorId) {
+    amount = limited(name, amount);
+    if (!amount) return;
+    const a = acct(name);
+    a.coins += amount; a.earned += amount;
+    save();
+    // With the server wallet, the server adds the coins too (max 50 per call, 100 per day) and its balance wins
+    const srv = S();
+    if (srv && name === activeName()) queue(() => srv.earn(amount).then((w) => applyServer(w, name)));
+    matchEarn[name] = (matchEarn[name] || 0) + amount;
+    if (name === activeName()) updateChip(true);
+    popup(playerId, anchorId, '+' + amount, label);
+    ching();
+  }
+
+  function payGameOver() {
+    if (typeof gameConfig === 'undefined') return;
+    const alive = gameConfig.players.filter((p) => p.isAlive);
+    const winner = alive.length === 1 ? alive[0] : null;
+    if (ranked && !ranked.settled) {
+      ranked.settled = true;
+      if (S()) {
+        serverSettle(ranked, winner ? winner.name : null);
+      } else {
+        const won = !!(winner && winner.name === ranked.me);
+        const payout = won ? (RANKED.prize[ranked.size] || 0) : 0;
+        if (payout) credit(ranked.me, payout, 'Winner payout');
+        ranked.net = payout - ranked.paid;
+      }
+    }
+    const longEnough = (gameState.history || []).length >= FARM.minRounds;
+    eligible().forEach((p) => {
+      rateFor(p.name);
+      countMatch(p.name);
+      if (!longEnough) return;   // too short: no finish or win reward
+      award(p.name, EARN.finish, 'Match complete', null, 'victory-winner-name');
+      if (winner && winner.id === p.id) {
+        const streak = (window.getProfile ? window.getProfile(p.name).currentStreak : 1) || 1;
+        const bonus = Math.min(EARN.streakCap, EARN.streakStep * Math.max(0, streak - 1));
+        award(p.name, EARN.matchWin + bonus, bonus ? 'Victory + ' + streak + '-win streak' : 'Victory', null, 'victory-winner-name');
+      }
+    });
+    renderSummary();
+  }
+
+  const seen = { len: 0, round: null, paid: false };
+  let lastName = null;
+  function tick() {
+    if (typeof gameState === 'undefined' || typeof gameConfig === 'undefined' || !gameConfig.players) return;
+    const name = activeName();
+    if (name !== lastName) { lastName = name; updateChip(false); syncWallet(); }
+
+    const ph = gameState.phase, hist = gameState.history || [], len = hist.length, rd = gameState.currentRound || 1;
+    // Ranked online match: take the entry fee once, when the match starts
+    if (gameConfig.ranked && gameConfig.matchId && ph !== 'setup' && !rankedSeen[gameConfig.matchId]) {
+      rankedSeen[gameConfig.matchId] = true;
+      const me = window.Network ? window.Network.getDisplayName() : null;
+      if (me && gameConfig.players.some((p) => p.type === 'human' && p.name === me)) {
+        const before = (peek(me) || { coins: 0 }).coins;
+        ranked = { me, before, matchId: gameConfig.matchId, paid: spend(me, gameConfig.entryFee || RANKED.fee), settled: false, size: gameConfig.players.length };
+        const srv = S();
+        if (srv) {
+          // Server wallet: the server takes the 25 entry fee and records you as a player in this match
+          queue(() => srv.joinRanked(ranked.matchId, ranked.size, me).then((w) => applyServer(w, me)).catch((e) => {
+            popup(null, 'coin-chip', 'Entry fee failed', e.message, 'loss');
+            syncWallet();
+          }));
+        }
+      }
+    }
+    if (ph === 'setup') ranked = null;
+
+    const reset = seen.round === null || ph === 'setup' || len < seen.len || rd < seen.round;
+    if (reset) {
+      seen.len = len; seen.round = rd; seen.paid = ph === 'game_over';
+      if (ph !== 'game_over') { matchEarn = {}; matchRate = {}; summary.style.display = 'none'; }
+      return;
+    }
+    if (len > seen.len) {
+      for (let i = seen.len; i < len; i++) {
+        const rec = hist[i] || {};
+        const ids = rec.winnerIds || (rec.winnerId ? [rec.winnerId] : []);
+        eligible().forEach((p) => { if (ids.includes(p.id)) award(p.name, EARN.roundWin, 'Round win', p.id); });
+      }
+      seen.len = len;
+    }
+    if (rd > seen.round) {
+      eligible().forEach((p) => { if (p.isAlive) award(p.name, EARN.survive, 'Survived', p.id); });
+      seen.round = rd;
+    }
+    if (ph === 'game_over' && !seen.paid) {
+      seen.paid = true;
+      setTimeout(payGameOver, 700);
+    }
+  }
+  setInterval(tick, 250);
+  updateChip(false);
+  syncWallet();
+
+  /* ---------------- Public API (used by arena3d.js) ---------------- */
+  window.Coins = {
+    activeName,
+    balance: (n) => { const a = peek(n || activeName()); return a ? a.coins : 0; },
+    equipped: (n) => equippedFor(n),
+    reactorColor: () => {
+      const it = findItem('core', equippedFor(activeName()).core) || ITEMS.core[0];
+      return it.hex;
+    },
+    award,
+    refundRanked,
+    RANKED,
+    open: openShop,
+    close: closeShop
+  };
+})();
