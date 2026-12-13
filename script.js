@@ -2533,6 +2533,13 @@ function computeAIChoices() {
     if (rounds === 0) {
       const steps = 1 + level.depth;            // easy 1 step, hard 2 steps
       choice = 50 * Math.pow(m, steps) + aiRand(level.noise);
+      // Hard only: don't always open on the same number (was a fixed ~30); pick anywhere from 15 to 23,
+      // avoiding numbers other bots already took this round
+      if (level === AI_LEVELS.hard) {
+        const pool = [];
+        for (let v = 15; v <= 23; v++) if (!taken.has(v)) pool.push(v);
+        choice = pool.length ? pool[Math.floor(Math.random() * pool.length)] : 15 + Math.floor(Math.random() * 9);
+      }
     } else {
       let sumOthers = 0;
       others.forEach(o => {
