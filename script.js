@@ -2788,6 +2788,7 @@ function evaluateRound() {
     lowTaxHit: lowTaxHit
   };
   gameState.history.push(roundRecord);
+  if (window.QCLog) window.QCLog.round(roundRecord, gameConfig.players, gameConfig); // anonymous stats for AI tuning (off unless telemetry.js is configured)
 
   // 5. Sound effects and animations
   playClankSound();
