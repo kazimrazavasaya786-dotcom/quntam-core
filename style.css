@@ -2679,7 +2679,8 @@ body.fx3d .hero-tag {
 }
 body.fx3d header { margin-bottom: 2.2rem; perspective: 900px; }
 body.fx3d h1 {
-  font-size: clamp(2rem, 8.5vw, 5.4rem);
+  font-size: clamp(2rem, 6.4vw, 4rem);   /* sized for the longer name: Read Mind and Win */
+  text-wrap: balance;
   line-height: 0.95;
   letter-spacing: 0.06em;
   background: linear-gradient(180deg, #ffffff 20%, #7df3ff 55%, #00a8ff 100%);
@@ -3048,6 +3049,7 @@ body.ranked-match #victory-rematch-panel { display: none !important; }
 }
 @media (max-width: 600px) {
   body.fx3d h1 {
+    text-wrap: balance;
     font-size: clamp(1.7rem, 9vw, 2.3rem);
     letter-spacing: 0.04em;
     animation-name: heroInPhone;

@@ -1,4 +1,4 @@
-// coins.js - Coin economy, shop and cosmetics for Quantum Core: Stability Arena
+// coins.js - Coin economy, shop and cosmetics for Read Mind and Win: Number Duel
 // Watches the game from the outside (reads gameConfig / gameState), so script.js needs no edits.
 // Wallets are stored per player name in localStorage. Cosmetic only; no gameplay advantage.
 (function () {

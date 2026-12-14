@@ -1,4 +1,4 @@
-// arena3d.js - 3D layer for Quantum Core: Stability Arena (Three.js r128)
+// arena3d.js - 3D layer for Read Mind and Win: Number Duel (Three.js r128)
 // Reads game globals (gameConfig, gameState, currentTensionValue) and never writes to them.
 // If Three.js or WebGL is unavailable, it exits silently and the 2D game is untouched.
 (function () {

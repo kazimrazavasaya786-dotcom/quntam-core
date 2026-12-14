@@ -1,4 +1,4 @@
-// network.js - PeerJS room hosting / joining for Quantum Core Stability Arena
+// network.js - PeerJS room hosting / joining for Read Mind and Win: Number Duel
 
 let peer = null;
 let myPeerId = null;

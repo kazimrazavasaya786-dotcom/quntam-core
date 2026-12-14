@@ -1,4 +1,4 @@
-// script.js - Core Game Engine for Quantum Core Stability Arena
+// script.js - Core Game Engine for Read Mind and Win: Number Duel
 
 // In-game dialog: replaces alert / confirm / prompt, which browsers can block inside an embedded game window.
 // showDialog({ message, code, confirmText, cancelText, onConfirm, onCancel })
@@ -2575,9 +2575,17 @@ function computeAIChoices() {
       e /= tot; ev[c] = e; if (e > best) best = e;
     }
     // Pick randomly among the (nearly) best numbers so the bot cannot be read
-    const tol = level.sims >= 200 ? 0.01 : 0.03;
-    const pool = []; for (let c = 0; c <= 100; c++) if (ev[c] >= best - tol) pool.push(c);
-    return pool[Math.floor(Math.random() * Math.min(8, pool.length))];   // lowest of the best numbers (lower is safer)
+    // Choose randomly, weighted by how good each number is (Hard is sharper than Medium). When several numbers score
+    // about the same (for example a player who mixes 0, 1 and 100), the bot mixes too, so it cannot be read.
+    // A small pull towards lower numbers breaks exact ties, because a lower number is the safer one in the duel.
+    const T = level.sims >= 200 ? 0.02 : 0.045;
+    let bestScore = -Infinity; const score = [];
+    for (let c = 0; c <= 100; c++) { score[c] = ev[c] - 0.004 * c; if (score[c] > bestScore) bestScore = score[c]; }
+    let wsum = 0; const cw = [];
+    for (let c = 0; c <= 100; c++) { cw[c] = Math.exp((score[c] - bestScore) / T); wsum += cw[c]; }
+    let r = Math.random() * wsum;
+    for (let c = 0; c <= 100; c++) { r -= cw[c]; if (r <= 0) return c; }
+    return 0;
   }
 
   // Bots choose in a random order each round, so no seat gets a permanent edge from seeing the others' numbers first

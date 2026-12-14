@@ -1,4 +1,4 @@
-// audio.js - Web Audio API Synthesizer for Quantum Core Stability Arena
+// audio.js - Web Audio API Synthesizer for Read Mind and Win: Number Duel
 
 class QuantumAudio {
   constructor() {
