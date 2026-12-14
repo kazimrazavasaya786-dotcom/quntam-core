@@ -14,9 +14,9 @@
   let bg, st;
   try {
     bg = new T.WebGLRenderer({ canvas: bgCanvas, antialias: !mobile, alpha: true });
-    st = new T.WebGLRenderer({ canvas: stCanvas, antialias: true, alpha: true });
+    st = new T.WebGLRenderer({ canvas: stCanvas, antialias: !mobile, alpha: true });
   } catch (e) { console.warn('3D disabled:', e); return; }
-  const dpr = Math.min(devicePixelRatio || 1, mobile ? 1.5 : 2);
+  const dpr = mobile ? 1 : Math.min(devicePixelRatio || 1, 2);   // phones: render at 1x (much lighter on the GPU)
   bg.setPixelRatio(dpr); st.setPixelRatio(dpr);
   document.body.classList.add('fx3d');
 
@@ -56,6 +56,7 @@
   shock.rotation.x = Math.PI / 2.4; core.add(shock);
   let shockT = 1, kick = 0;
 
+  let burstAt = 0;
   const N = mobile ? 700 : 1800, sPos = new Float32Array(N * 3), sCol = new Float32Array(N * 3);
   for (let i = 0; i < N; i++) {
     const r = 14 + Math.random() * 90, a = Math.random() * 6.283, b = Math.acos(2 * Math.random() - 1);
@@ -150,6 +151,7 @@
   }
   const pc = new T.Color();
   function spawnBurst(x, y, hex, n, style) {
+    burstAt = performance.now();
     const c = new T.Color(hex);
     if (style === 'confetti') {
       for (let k = 0; k < n; k++) {
@@ -296,6 +298,17 @@
   addEventListener('resize', resize); resize();
 
   const root = document.documentElement.style;
+  // Phones: while the page is scrolling, redraw the tubes at once so they stay on their cards,
+  // and pause the heavy background so scrolling stays smooth.
+  let scrollUntil = 0, lastT = 0, frameN = 0, stIdle = false;
+  addEventListener('scroll', () => {
+    scrollUntil = performance.now() + 160;
+    if (!mobile) return;
+    if (tubes.size === 0) return;
+    syncTubes(lastT, 0, tensionS);
+    st.render(stScene, stCam);
+  }, { passive: true });
+
   let last = performance.now(), t0 = last, intro = 0, arenaMix = 0, tensionS = 0.1, lastPhase = null, mx = 0, my = 0;
 
   function frame(now) {
@@ -304,7 +317,7 @@
     // Keep the 3D layers matched to the real screen size (phones change size while loading, rotating or when browser bars move)
     if (innerWidth !== W || innerHeight !== H) resize();
     const dt = Math.min(0.05, (now - last) / 1000); last = now;
-    const t = (now - t0) / 1000;
+    const t = (now - t0) / 1000; lastT = t; frameN++;
     const cls = document.body.classList;
     const inArena = cls.contains('arena-active'), inWin = cls.contains('victory-active');
 
@@ -351,14 +364,21 @@
     const jitter = !reduce && tensionS > 0.6 ? (tensionS - 0.6) * 0.5 : 0;
     bgCam.position.set(mx * 3 + (Math.random() - 0.5) * jitter, -my * 2 + (Math.random() - 0.5) * jitter, 30 + (1 - ie) * 60);
     bgCam.lookAt(0, 0, 0);
-    bg.render(bgScene, bgCam);
+    // phones: background at half rate, and not at all while scrolling
+    if (!mobile || (frameN % 2 === 0 && now > scrollUntil)) bg.render(bgScene, bgCam);
 
     // tilt vars for the CSS 3D title and setup card
     if (cls.contains('setup-active')) { root.setProperty('--rx', (-my * 3).toFixed(2) + 'deg'); root.setProperty('--ry', (mx * 5).toFixed(2) + 'deg'); }
 
     syncTubes(t, dt, tensionS);
-    stepPool(dots, dt); stepPool(bolts, dt); stepPool(starPool, dt); stepPool(confetti, dt);
-    st.render(stScene, stCam);
+    // Outside the arena (setup / results) there are no tubes: only draw the tube layer while there are tubes or a recent burst
+    if (tubes.size === 0 && now - burstAt > 4000) {
+      if (!stIdle) { st.clear(); stIdle = true; }
+    } else {
+      stIdle = false;
+      stepPool(dots, dt); stepPool(bolts, dt); stepPool(starPool, dt); stepPool(confetti, dt);
+      st.render(stScene, stCam);
+    }
   }
   requestAnimationFrame(frame);
 
