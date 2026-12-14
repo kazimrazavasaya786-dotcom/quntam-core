@@ -2705,7 +2705,8 @@ body.fx3d.victory-active .hero-tag { display: none; }
 
 /* Setup card tilts with the pointer on desktop */
 @media (hover: hover) and (pointer: fine) {
-  body.fx3d .setup-card {
+  body.fx3d .setup-card,
+  body.fx3d .mission-card {
     transform: perspective(1200px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
     transition: transform 0.15s linear;
   }
@@ -2724,7 +2725,7 @@ body.fx3d #btn-start-game {
 
 @media (prefers-reduced-motion: reduce) {
   body.fx3d h1, body.fx3d #btn-start-game { animation: none; }
-  body.fx3d .setup-card { transform: none; }
+  body.fx3d .setup-card, body.fx3d .mission-card { transform: none; }
 }
 
 /* ============================================================
@@ -3118,3 +3119,49 @@ body.fx3d #btn-start-game {
   body.fx3d .glass-panel { background: linear-gradient(160deg, rgba(18, 26, 44, 0.86), rgba(10, 13, 22, 0.82)); box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.05), 0 8px 20px rgba(0, 0, 0, 0.4); }
   body.fx3d .turn-overlay { background: rgba(5, 6, 8, 0.92); }
 }
+
+/* Mission card on the home screen: sits under the main card and matches its look */
+.mission-card {
+  display: none;
+  max-width: 750px;
+  width: 100%;
+  margin: 0 auto 2rem;
+  border-color: rgba(255, 215, 0, 0.4);
+  box-shadow: 0 0 0 1px rgba(255, 215, 0, 0.06), 0 0 28px rgba(255, 215, 0, 0.12);
+}
+body.setup-active .mission-card { display: block; }
+.mc-head { display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(255, 215, 0, 0.18); padding-bottom: 0.5rem; margin-bottom: 1rem; }
+.mc-head h3 { font-family: var(--font-lcd); color: #ffd700; font-size: 1.1rem; text-transform: uppercase; letter-spacing: 1px; margin: 0; }
+.mc-count { font-family: var(--font-lcd); font-size: 0.8rem; color: var(--text-secondary); letter-spacing: 1px; }
+.mc-body { display: flex; align-items: center; gap: 1.1rem; }
+.mc-emblem {
+  flex: 0 0 auto; width: 56px; height: 56px; border-radius: 50%;
+  display: flex; align-items: center; justify-content: center;
+  font-family: var(--font-lcd); font-weight: 900; font-size: 1.4rem; color: #ffd700;
+  border: 2px solid #ffd700; background: radial-gradient(circle, rgba(255, 215, 0, 0.22), rgba(255, 215, 0, 0.04));
+  box-shadow: 0 0 18px rgba(255, 215, 0, 0.35);
+}
+.mc-emblem.mc-done { color: #39ff14; border-color: #39ff14; background: radial-gradient(circle, rgba(57, 255, 20, 0.2), rgba(57, 255, 20, 0.03)); box-shadow: 0 0 18px rgba(57, 255, 20, 0.35); }
+.mc-main { flex: 1 1 auto; min-width: 0; }
+.mc-title { font-weight: 700; font-size: 1.1rem; line-height: 1.25; margin-bottom: 0.55rem; }
+.mc-bar { height: 10px; border-radius: 6px; background: rgba(255, 255, 255, 0.1); overflow: hidden; }
+.mc-bar i { display: block; height: 100%; border-radius: 6px; background: linear-gradient(90deg, #ffb703, #ffd700, #fff3a8); background-size: 200% 100%; animation: mcShine 2.4s linear infinite; transition: width 0.5s ease; }
+@keyframes mcShine { from { background-position: 200% 0; } to { background-position: -200% 0; } }
+.mc-sub { margin-top: 0.45rem; font-size: 0.8rem; color: var(--text-secondary); }
+.mc-sub b { color: #ffd700; font-family: var(--font-lcd); }
+.mc-reward { flex: 0 0 auto; display: flex; flex-direction: column; align-items: center; padding: 0.55rem 0.9rem; border-radius: 10px; border: 1px solid rgba(255, 215, 0, 0.45); background: rgba(255, 215, 0, 0.08); }
+.mc-reward b { font-family: var(--font-lcd); font-size: 1.3rem; color: #ffd700; }
+.mc-reward small { font-size: 0.65rem; text-transform: uppercase; letter-spacing: 1px; color: var(--text-secondary); }
+.mc-road { display: flex; gap: 5px; margin-top: 1.1rem; }
+.mc-road i { flex: 1 1 0; height: 5px; border-radius: 3px; background: rgba(255, 255, 255, 0.12); }
+.mc-road i.done { background: #ffd700; }
+.mc-road i.cur { background: rgba(255, 215, 0, 0.45); animation: mcPulse 1.4s ease-in-out infinite; }
+@keyframes mcPulse { 50% { background: #ffd700; box-shadow: 0 0 8px #ffd700; } }
+@media (max-width: 760px) {
+  .mc-body { flex-wrap: wrap; }
+  .mc-emblem { width: 46px; height: 46px; font-size: 1.15rem; }
+  .mc-title { font-size: 1rem; }
+  .mc-reward { flex-direction: row; gap: 0.4rem; margin-left: auto; padding: 0.35rem 0.7rem; }
+  .mc-reward small { display: none; }
+}
+@media (prefers-reduced-motion: reduce) { .mc-bar i, .mc-road i.cur { animation: none; } }

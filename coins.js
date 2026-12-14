@@ -10,7 +10,7 @@
   // Ranked (Play Online) economy: everyone pays 25 when the match starts, only the winner gets paid back.
   // Net result: 3 players +25 / -25, 4 players +50 / -25, 5 players +75 / -25. No other coins move in online matches.
   const RANKED = { fee: 25, prize: { 3: 50, 4: 75, 5: 100 } };
-  const EARN = { survive: 1, roundWin: 3, finish: 5, matchWin: 20, streakStep: 5, streakCap: 25 };
+  const EARN = { roundWin: 3, finish: 5, matchWin: 20, streakStep: 5, streakCap: 25 };
 
   // Anti-farming rules for local and friends matches (Play Online is not affected)
   const FARM = {
@@ -63,7 +63,7 @@
     ]
   };
 
-  const EARN_TEXT = '+1 per round survived, +3 per round won, +5 for finishing a match, +20 for winning it plus +5 per win already in your streak (bonus capped at +25). ' +
+  const EARN_TEXT = '+3 per round won, +5 for finishing a match, +20 for winning it plus +5 per win already in your streak (bonus capped at +25). ' +
     'Limits: up to ' + FARM.dailyCap + ' coins per day from local and friends matches. Bots pay 25% (Easy), 50% (Medium) or 100% (Hard). ' +
     'Finish and win rewards need at least ' + FARM.minRounds + ' rounds. Playing the same group again on the same day pays 50%, then 25%, then nothing. ' +
     'Only your own profile earns.' + (typeof ONLINE_QUEUE_ENABLED !== 'undefined' && ONLINE_QUEUE_ENABLED ? ' Play Online has no daily limit.' : '');
@@ -188,6 +188,78 @@
     }
     save();
     return give;
+  }
+
+  /* ---------------- Missions (one at a time, in order) ---------------- */
+  // Finish the current mission to get a small reward; the next one appears at once. Progress counts from when a mission starts.
+  // Only local / friends matches count (not Play Online). Rewards are paid in full and do not use up the daily limit.
+  // roundWin ctx: { pick, target, avg, exact, level }   matchEnd ctx: { won, level, streak }   level: easy | medium | hard | none (no bots)
+  const LV = { none: 0, easy: 1, medium: 2, hard: 3 };
+  const MISSIONS = [
+    { text: 'Win 1 round', reward: 5, goal: 1, on: 'roundWin', check: () => true },
+    { text: 'Win 3 rounds', reward: 8, goal: 3, on: 'roundWin', check: () => true },
+    { text: 'Finish a match (3+ rounds)', reward: 10, goal: 1, on: 'matchEnd', check: () => true },
+    { text: 'Win a round with a pick under 20', reward: 10, goal: 1, on: 'roundWin', check: (c) => c.pick < 20 },
+    { text: 'Win 10 rounds', reward: 12, goal: 10, on: 'roundWin', check: () => true },
+    { text: 'Win a match', reward: 20, goal: 1, on: 'matchEnd', check: (c) => c.won },
+    { text: 'Win a round with a pick over 50', reward: 12, goal: 1, on: 'roundWin', check: (c) => c.pick > 50 },
+    { text: 'Win 2 matches in a row', reward: 25, goal: 2, on: 'matchEnd', value: (c) => (c.won ? c.streak : 0) },
+    { text: 'Win a match against Medium or Hard bots', reward: 30, goal: 1, on: 'matchEnd', check: (c) => c.won && LV[c.level] >= 2 },
+    { text: 'Win 25 rounds', reward: 30, goal: 25, on: 'roundWin', check: () => true },
+    { text: 'Win a match against Hard bots', reward: 40, goal: 1, on: 'matchEnd', check: (c) => c.won && c.level === 'hard' },
+    { text: 'Win a round by hitting the exact target', reward: 40, goal: 1, on: 'roundWin', check: (c) => c.exact },
+    { text: 'Win 3 matches in a row', reward: 50, goal: 3, on: 'matchEnd', value: (c) => (c.won ? c.streak : 0) },
+    { text: 'Win 50 rounds', reward: 50, goal: 50, on: 'roundWin', check: () => true },
+    { text: 'Win 5 matches', reward: 60, goal: 5, on: 'matchEnd', check: (c) => c.won }
+  ];
+  function missionOf(name) {
+    const a = acct(name);
+    if (!a.mission || typeof a.mission.i !== 'number') a.mission = { i: 0, p: 0 };
+    return a.mission;
+  }
+  function addMission(name, kind, ctx) {
+    const mi = missionOf(name), m = MISSIONS[mi.i];
+    if (!m || m.on !== kind) return;
+    if (m.value) mi.p = Math.max(mi.p, Math.min(m.goal, m.value(ctx) | 0));
+    else if (m.check(ctx)) mi.p = Math.min(m.goal, mi.p + 1);
+    if (mi.p >= m.goal) {
+      const a = acct(name);
+      a.coins += m.reward; a.earned += m.reward;
+      mi.i += 1; mi.p = 0;
+      save();
+      const srv = S();
+      if (srv && name === activeName()) queue(() => srv.earn(m.reward).then((w) => applyServer(w, name)));
+      if (name === activeName()) updateChip(true);
+      popup(null, 'coin-chip', '+' + m.reward, 'Mission complete: ' + m.text);
+      ching();
+      const nx = MISSIONS[mi.i];
+      if (nx) setTimeout(() => popup(null, 'coin-chip', 'New', 'Mission: ' + nx.text, 'loss'), 1700);
+    } else save();
+  }
+  function aiLevelNow() {
+    if (typeof gameConfig === 'undefined' || !gameConfig.players.some((p) => p.type !== 'human')) return 'none';
+    return mode() !== 'local' ? 'hard' : (gameConfig.aiLevel || 'medium');
+  }
+  function missionHTML(name) {
+    const mi = missionOf(name), m = MISSIONS[mi.i], total = MISSIONS.length;
+    const road = MISSIONS.map((_, k) => '<i class="' + (k < mi.i ? 'done' : k === mi.i ? 'cur' : '') + '"></i>').join('');
+    const head = '<div class="mc-head"><h3>Mission</h3><span class="mc-count">' + Math.min(mi.i + 1, total) + ' / ' + total + '</span></div>';
+    if (!m) {
+      return head + '<div class="mc-body"><div class="mc-emblem mc-done">&#9733;</div><div class="mc-main"><div class="mc-title">All missions complete</div>' +
+        '<div class="mc-sub">You finished every mission. Well played!</div></div></div><div class="mc-road">' + road + '</div>';
+    }
+    const pct = Math.round(100 * mi.p / m.goal), nx = MISSIONS[mi.i + 1];
+    return head +
+      '<div class="mc-body">' +
+        '<div class="mc-emblem">' + (mi.i + 1) + '</div>' +
+        '<div class="mc-main">' +
+          '<div class="mc-title">' + m.text + '</div>' +
+          '<div class="mc-bar"><i style="width:' + pct + '%"></i></div>' +
+          '<div class="mc-sub"><b>' + mi.p + ' / ' + m.goal + '</b>' + (nx ? ' &middot; Next: ' + nx.text : ' &middot; Final mission') + '</div>' +
+        '</div>' +
+        '<div class="mc-reward"><i class="coin-ico"></i><b>+' + m.reward + '</b><small>reward</small></div>' +
+      '</div>' +
+      '<div class="mc-road">' + road + '</div>';
   }
 
   /* ---------------- Hooks into existing profile / theme code ---------------- */
@@ -596,6 +668,9 @@
       rateFor(p.name);
       countMatch(p.name);
       if (!longEnough) return;   // too short: no finish or win reward
+      const won = !!(winner && winner.id === p.id);
+      const streakNow = won ? ((window.getProfile ? window.getProfile(p.name).currentStreak : 1) || 1) : 0;
+      addMission(p.name, 'matchEnd', { won, level: aiLevelNow(), streak: streakNow });
       award(p.name, EARN.finish, 'Match complete', null, 'victory-winner-name');
       if (winner && winner.id === p.id) {
         const streak = (window.getProfile ? window.getProfile(p.name).currentStreak : 1) || 1;
@@ -643,12 +718,17 @@
       for (let i = seen.len; i < len; i++) {
         const rec = hist[i] || {};
         const ids = rec.winnerIds || (rec.winnerId ? [rec.winnerId] : []);
-        eligible().forEach((p) => { if (ids.includes(p.id)) award(p.name, EARN.roundWin, 'Round win', p.id); });
+        eligible().forEach((p) => {
+          if (!ids.includes(p.id)) return;
+          award(p.name, EARN.roundWin, 'Round win', p.id);
+          const pick = rec.choices ? rec.choices[p.name] : null;
+          addMission(p.name, 'roundWin', { pick: typeof pick === 'number' ? pick : 50, target: rec.target, avg: rec.average, exact: !!rec.exactMatchHit, level: aiLevelNow() });
+        });
       }
       seen.len = len;
     }
     if (rd > seen.round) {
-      eligible().forEach((p) => { if (p.isAlive) award(p.name, EARN.survive, 'Survived', p.id); });
+      // no coins for just surviving a round: only round wins pay
       seen.round = rd;
     }
     if (ph === 'game_over' && !seen.paid) {
@@ -656,7 +736,20 @@
       setTimeout(payGameOver, 700);
     }
   }
+  // Mission card on the home screen (only visible while the setup screen is showing)
+  const homeMission = document.createElement('div');
+  homeMission.id = 'home-mission'; homeMission.className = 'glass-panel mission-card';
+  const setupEl = document.getElementById('setup-screen');
+  if (setupEl && setupEl.parentNode) setupEl.parentNode.insertBefore(homeMission, setupEl.nextSibling);   // under the main card
+  let homeShown = '';
+  function updateHomeMission() {
+    if (!document.body.classList.contains('setup-active')) return;
+    const html = missionHTML(activeName());
+    if (html !== homeShown) { homeShown = html; homeMission.innerHTML = html; }
+  }
   setInterval(tick, 250);
+  setInterval(updateHomeMission, 500);
+  updateHomeMission();
   updateChip(false);
   syncWallet();
 

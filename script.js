@@ -1520,7 +1520,8 @@ function showMultiplierPopup() {
   }
   if (desc) {
     desc.textContent = `Target = average × ${m.toFixed(1)}, so the target is ${describeMultiplier(m)}.` +
-      (gameState.multMode === 'normal' ? ' Everyone picked 95 or higher, so the multiplier is back to normal.' : '');
+      (getAliveCount() <= 2 ? ' Only two players are left, so the multiplier stays at ×0.8 until the end.'
+        : (gameState.multMode === 'normal' ? ' Everyone picked 95 or higher, so the multiplier is back to normal.' : ''));
   }
   modal.style.display = 'flex';
   playWarningSound();
@@ -1952,6 +1953,9 @@ function ensureDuelProtocols() {
   gameConfig.rules.rule2 = false;
   gameConfig.rules.rule1 = true;   // same number in the duel: both players lose the round
   gameConfig.dynamicRules = {};
+  gameConfig.rules.multiplier = false;   // no shifting multiplier in the duel: always x0.8
+  gameState.multMode = 'normal';
+  gameState.multiplier = MULTIPLIER_NORMAL;
 
   if (!gameConfig.rules.rule3) {
     gameConfig.rules.rule3 = true;
@@ -2523,6 +2527,59 @@ function computeAIChoices() {
     return best;
   }
 
+  // ---- Final duel (2 players left). Exact rules: same number = both lose the round (-1 each), 100 beats 0,
+  // otherwise the number closest to average x multiplier wins. With x0.8 the lower number always wins, so the real
+  // fight is a triangle: 0 beats 1..99, 1 beats 100 and 2..99, 100 beats 0. The bot scores every number 0-100
+  // against a model of the opponent (their habits + a chance of the corner numbers) and plays the best one.
+  function duelChoice(p, opp) {
+    const w = new Array(101).fill(0);
+    if (decided[opp.id] !== undefined) {
+      w[decided[opp.id]] = 1;                                   // opponent bot already chose: its number is known
+    } else {
+      const mu0 = predictOpponent(opp);
+      const mu = mu0 === null ? 20 : mu0, sd = mu0 === null ? 20 : opponentSpread(opp);
+      // their own habits: exact numbers they picked lately, newest count most (this includes any 0, 1 or 100 habit)
+      const look = Math.min(8, rounds), hw = {}; let hs = 0, top = 0;
+      for (let k = 0; k < look; k++) {
+        const v = hist[rounds - 1 - k].choices[opp.name];
+        if (v === null || v === undefined) continue;
+        const wt = Math.pow(0.7, k); hw[v] = (hw[v] || 0) + wt; hs += wt;
+      }
+      Object.keys(hw).forEach((v) => { if (hw[v] > top) top = hw[v]; });
+      const conc = hs > 0 ? top / hs : 0;          // 1 = they always pick the very same number
+      let g = 0; const gw = [];
+      for (let b = 0; b <= 100; b++) { const z = (b - mu) / sd; gw[b] = Math.exp(-0.5 * z * z); g += gw[b]; }
+      for (let b = 0; b <= 100; b++) w[b] += 0.55 * (1 - 0.8 * conc) * gw[b] / g;
+      if (hs > 0) Object.keys(hw).forEach((v) => { w[+v] += (0.3 + 0.45 * conc) * hw[v] / hs; });
+      // a clever opponent can always go for the corners of the 0 / 1 / 100 triangle
+      const corner = 0.15 * Math.max(0.5, level.duel);
+      w[0] += corner * 0.4; w[1] += corner * 0.3; w[100] += corner * 0.3;
+    }
+    let tot = 0; w.forEach((x) => { tot += x; });
+    // a tie (same number) hurts both players: it is worse for the one closer to meltdown
+    let tie = 0.3;
+    if (p.stability <= -9 && opp.stability > p.stability) tie = 0.05;
+    else if (opp.stability <= -9 && p.stability > opp.stability) tie = 0.8;
+    const pay = (c, b) => {
+      if (c === b) return tie;
+      if (c === 0 && b === 100) return 0;
+      if (c === 100 && b === 0) return 1;
+      const t = m * (c + b) / 2, dc = Math.abs(c - t), db = Math.abs(b - t);
+      if (Math.abs(dc - db) < 1e-9) return 0.5;
+      return dc < db ? 1 : 0;
+    };
+    const ev = []; let best = -1;
+    for (let c = 0; c <= 100; c++) {
+      let e = 0;
+      for (let b = 0; b <= 100; b++) if (w[b]) e += w[b] * pay(c, b);
+      e /= tot; ev[c] = e; if (e > best) best = e;
+    }
+    // Pick randomly among the (nearly) best numbers so the bot cannot be read
+    const tol = level.sims >= 200 ? 0.01 : 0.03;
+    const pool = []; for (let c = 0; c <= 100; c++) if (ev[c] >= best - tol) pool.push(c);
+    return pool[Math.floor(Math.random() * Math.min(8, pool.length))];   // lowest of the best numbers (lower is safer)
+  }
+
   // Bots choose in a random order each round, so no seat gets a permanent edge from seeing the others' numbers first
   aiPlayers.slice().sort(() => Math.random() - 0.5).forEach(p => {
     const others = alive.filter(o => o.id !== p.id);
@@ -2557,7 +2614,9 @@ function computeAIChoices() {
     if (Math.random() < level.blunder) choice = Math.random() * 100;
 
     // Final duel with the Zero-One Override: 100 beats 0
-    if (n === 2 && gameConfig.rules.rule3 && level.duel > 0) {
+    if (n === 2 && gameConfig.rules.rule3 && level.duel > 0 && level.sims) {
+      choice = duelChoice(p, others[0]); trap = true;       // Medium / Hard: full duel reasoning (0-100 rule, same number, target)
+    } else if (n === 2 && gameConfig.rules.rule3 && level.duel > 0) {
       const opp = others[0];
       const pLow = lowFreq(opp), pHigh = highFreq(opp);
       if (pHigh > 0.4) {
@@ -2994,10 +3053,11 @@ function prepareNextRoundOrFinish() {
   // every player picked 5 or lower  -> x1.1 to x1.5 each round
   // every player picked 95 or higher -> back to x0.8
   const everyoneHigh = roundPlayers.length > 0 && roundPlayers.every(p => p.lastChoice >= 95);
-  if (everyoneLow && gameState.multMode !== 'high') {
+  const duelNow = getAliveCount() <= 2;   // the multiplier never shifts in the final duel
+  if (everyoneLow && !duelNow && gameState.multMode !== 'high') {
     gameState.multMode = 'high';
     gameState.multAnnounceRound = 0;
-  } else if (everyoneHigh && gameState.multMode !== 'normal') {
+  } else if (everyoneHigh && !duelNow && gameState.multMode !== 'normal') {
     gameState.multMode = 'normal';
     gameConfig.rules.multiplier = false;
     gameState.multiplier = MULTIPLIER_NORMAL;
@@ -3041,8 +3101,15 @@ function applyRuleSchedule(nextRound) {
     add(1, 'rule1', lateWhy);
   }
 
-  // Shifting Multiplier follows the mode set by the last round's picks (can switch on and off all match)
-  if (gameState.multMode === 'high') {
+  // Shifting Multiplier follows the mode set by the last round's picks (can switch on and off all match).
+  // Final duel (2 players left): the multiplier is locked at x0.8 for the rest of the match.
+  if (A <= 2) {
+    const wasShifting = !!r.multiplier || gameState.multMode === 'high';
+    r.multiplier = false;
+    gameState.multMode = 'normal';
+    gameState.multiplier = MULTIPLIER_NORMAL;
+    if (wasShifting) gameState.multAnnounceRound = nextRound;   // tell the players it is back to x0.8
+  } else if (gameState.multMode === 'high') {
     add('multiplier', 'multiplier', 'Every player picked 5 or lower, so the multiplier jumps to ×1.1–×1.5.');
   }
 
