@@ -61,7 +61,7 @@
       { id: 'rainbow', name: 'Rainbow Cycle', price: 500, css: 'linear-gradient(135deg,#ff3b3b,#ffd23f,#39ff14,#00e5ff,#9d4dff,#ff2bd6)', hex: 'rainbow', note: 'Slowly cycles every color' }
     ],
     title: [
-      { id: 'rookie', name: 'Rookie Node', price: 40, note: 'Shown under your name' },
+      { id: 'rookie', name: 'Rookie Player', price: 40, note: 'Shown under your name' },
       { id: 'rationalist', name: 'Rationalist', price: 80, note: 'Shown under your name' },
       { id: 'mindreader', name: 'Mind Reader', price: 150, note: 'Shown under your name' },
       { id: 'overlord', name: 'Core Overlord', price: 400, note: 'Shown under your name' }
@@ -133,12 +133,12 @@
   /* ---------------- Identity ---------------- */
   function mode() { return window.Network ? window.Network.getMode() : 'local'; }
   function activeName() {
-    if (mode() !== 'local') return (window.Network.getDisplayName() || 'Node');
+    if (mode() !== 'local') return (window.Network.getDisplayName() || 'Player');
     let n = null;
     try { n = localStorage.getItem(ACTIVE_KEY); } catch (e) {}
     if (n) return n;
     const el = document.getElementById('node-name-0');
-    return (el && el.value.trim()) || 'Node 1';
+    return (el && el.value.trim()) || 'Player 1';
   }
   function cleanName(s) { return String(s || '').trim().slice(0, 20); }
 

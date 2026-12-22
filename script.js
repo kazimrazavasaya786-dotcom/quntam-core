@@ -83,21 +83,21 @@ const RULE_DEFINITIONS = {
   1: {
     name: 'Disqualification Protocol',
     shortTag: 'Disqual. Override',
-    desc: 'If multiple nodes select the exact same value, they are immediately disqualified and receive a stability penalty.',
+    desc: 'If multiple players select the exact same value, they are immediately disqualified and receive a stability penalty.',
     trigger: 'Added whenever every player picks 5 or lower, at round 8 otherwise, or when a player is eliminated in a 4 or 5 player match that has not collapsed.',
     source: 'classic'
   },
   2: {
     name: 'Precision Target Spike',
     shortTag: 'Precision Spike',
-    desc: 'If a node hits the target value precisely, all other nodes suffer double stability depletion (-2 points).',
+    desc: 'If a player hits the target value precisely, all other players suffer double stability depletion (-2 points).',
     trigger: 'Added only in 4 and 5 player matches where the numbers collapsed, once players are eliminated. Never added in the final duel.',
     source: 'classic'
   },
   3: {
     name: 'Quantum Zero-One Override',
     shortTag: 'Zero-One Override',
-    desc: 'In 1v1 shutdown mode, if one node chooses 0 and the other chooses 100, the node choosing 100 overrides all calculations and wins.',
+    desc: 'In 1v1 shutdown mode, if one player chooses 0 and the other chooses 100, the player choosing 100 overrides all calculations and wins.',
     trigger: 'Active when exactly 2 players remain.',
     source: 'classic'
   },
@@ -137,7 +137,7 @@ const ADAPTIVE_RULE_POOL = {
     id: 'low_majority_tax',
     name: 'Low-Band Cascade Tax',
     shortTag: 'Low Tax',
-    desc: 'If a majority of living nodes pick 20 or below, every one of those nodes takes an extra −1 stability this round.',
+    desc: 'If a majority of living players pick 20 or below, every one of those players takes an extra −1 stability this round.',
     trigger: 'Adaptive Engine — punishes coordinated low-band collapse.',
     tags: ['low_meta'],
     params: { threshold: 20 }
@@ -382,7 +382,7 @@ function guestAckRule() {
   if (!guestRuleQueue.length) return;
   guestRuleQueue.shift();
   if (guestRuleQueue.length) showRuleNotice(guestRuleQueue[0], { announce: true });
-  else hideRuleNoticeModal();
+  else { hideRuleNoticeModal(); if (window.qcRuleRead) window.qcRuleRead(); }
 }
 let guestBeganRound = 0;   // round in which this device already opened its own number picker
 let guestBeganAt = 0;      // when this device opened its own picker: this player's own 3 minutes count from here
@@ -509,8 +509,8 @@ function syncClientFromHost(payload) {
       lastSyncedPhase = 'input-wait';
       if (clientStatus) {
         clientStatus.textContent = me && me.lastChoice !== null
-          ? 'Value locked. Waiting for other nodes...'
-          : 'Waiting for nodes to lock inputs... (Spectating)';
+          ? 'Value locked. Waiting for other players...'
+          : 'Waiting for players to lock inputs... (Spectating)';
       }
       gameConfig.players.forEach(p => {
         if (!p.isAlive) return;
@@ -868,7 +868,7 @@ function setupEventListeners() {
     const codeInput = document.getElementById('join-room-code');
     const nameInput = document.getElementById('join-player-name');
     const code = codeInput ? codeInput.value.trim() : '';
-    const name = (nameInput && nameInput.value.trim()) || 'Remote Node';
+    const name = (nameInput && nameInput.value.trim()) || 'Remote Player';
     if (QCNames.isBlocked(name)) {
       const bad = document.getElementById('join-status-msg');
       if (bad) { bad.style.color = 'var(--accent-orange)'; bad.textContent = 'Please choose a different name.'; }
@@ -1319,7 +1319,7 @@ function showNextCharacterPick() {
   }
   const nodeIndex = characterPickQueue[0];
   const nameInput = document.getElementById(`node-name-${nodeIndex}`);
-  if (nameEl) nameEl.textContent = (nameInput && nameInput.value.trim()) || `Node ${nodeIndex + 1}`;
+  if (nameEl) nameEl.textContent = (nameInput && nameInput.value.trim()) || `Player ${nodeIndex + 1}`;
   optionsEl.innerHTML = TUBE_CHARACTERS.map(c => `
     <button type="button" class="character-choice" data-character="${c.id}">
       <img src="${c.file}" alt="${c.name}">
@@ -1805,7 +1805,7 @@ function analyzeMetaPressure() {
   // Classic home-play failure mode: everyone piles into 1–15 from early rounds
   if (lowRatio >= 0.5) {
     score += 0.4;
-    reasons.push('Majority of nodes collapsed into the low band (≤15).');
+    reasons.push('Majority of players collapsed into the low band (≤15).');
     suggested.push('floor_ban', 'range_lift', 'low_majority_tax', 'parity_lock');
   }
   if (veryLowRatio >= 0.4) {
@@ -1827,7 +1827,7 @@ function analyzeMetaPressure() {
   const winners = recent.map(r => r.winnerId).filter(id => id !== null && id !== undefined);
   if (winners.length >= 2 && winners.every(w => w === winners[0])) {
     score += 0.22;
-    reasons.push('Same node is dominating consecutive rounds.');
+    reasons.push('Same player is dominating consecutive rounds.');
     suggested.push('anchor_ban');
   }
 
@@ -2302,7 +2302,7 @@ function gatherNextInput() {
       if (window.qcMarkBegan) window.qcMarkBegan(hostPlayer.id, true);   // the host's own 3 minutes start now
       openTurnInputFor(hostPlayer.name);
     } else {
-      arenaInstructions.textContent = "Waiting for network nodes to lock inputs...";
+      arenaInstructions.textContent = "Waiting for network players to lock inputs...";
       btnArenaAction.style.display = 'none';
       switchScreen('arena');
     }
@@ -2339,7 +2339,7 @@ function checkAllInputsReceived(timedOut) {
     computeAIChoices();
     gameState.phase = 'reveal';
     switchScreen('arena');
-    arenaInstructions.textContent = "All Node values locked. Ready to execute dynamic calculation scale.";
+    arenaInstructions.textContent = "All Player values locked. Ready to execute dynamic calculation scale.";
     btnArenaAction.textContent = "Execute Evaluation";
     btnArenaAction.style.display = 'block';
     // Jump (instantly, no visible scrolling) to the Execute Evaluation button right as the last input
@@ -2382,7 +2382,7 @@ function handleLockInput() {
     
     lastSyncedPhase = 'input-wait';
     switchScreen('arena');
-    arenaInstructions.textContent = "Input locked. Waiting for other nodes...";
+    arenaInstructions.textContent = "Input locked. Waiting for other players...";
     // Same as local play: the page is already at the bottom (one instant jump, nothing scrolls later on)
     const jumpDown = () => { try { (btnArenaAction.closest('.arena-controls-card') || btnArenaAction).scrollIntoView({ behavior: 'instant', block: 'nearest' }); } catch (_) {} };
     jumpDown();
@@ -2398,7 +2398,7 @@ function handleLockInput() {
     if (me) me.lastChoice = choice;
     
     switchScreen('arena');
-    arenaInstructions.textContent = "Input locked. Waiting for network nodes...";
+    arenaInstructions.textContent = "Input locked. Waiting for network players...";
     const badge = document.getElementById(`node-val-${myPlayerId}`);
     if (badge) {
       badge.textContent = 'LOCKED';
@@ -2978,7 +2978,7 @@ function evaluateRound() {
   }
 
   if (exactMatchHit) {
-    resultText += `Precision Spike Hit! Other nodes suffer double stability drain. `;
+    resultText += `Precision Spike Hit! Other players suffer double stability drain. `;
     screens.arena.classList.add('glitch-effect');
     vibrate([40, 30, 40, 30, 90]);
     setTimeout(() => screens.arena.classList.remove('glitch-effect'), 400);

@@ -6,7 +6,7 @@ let hostConn = null;
 let clientConns = []; // { conn, peerId, name }
 let netMode = 'local'; // 'local' | 'host' | 'client'
 let roomCode = null;
-let displayName = 'Node';
+let displayName = 'Player';
 
 function getProfileTheme(name) {
   try {
@@ -211,7 +211,7 @@ function isGameRunning() {
 function getLobbySnapshot() {
   const list = [{ peerId: myPeerId, name: displayName, isHost: true, theme: getProfileTheme(displayName), uid: QCId.get() }];
   clientConns.forEach(({ peerId, name, theme, uid }) => {
-    list.push({ peerId, name: name || 'Remote Node', isHost: false, theme: theme || 'green', uid: uid || '' });
+    list.push({ peerId, name: name || 'Remote Player', isHost: false, theme: theme || 'green', uid: uid || '' });
   });
   return list;
 }
@@ -257,7 +257,7 @@ function wireClientConnection(conn) {
         try { conn.close(); } catch (_) {}
         return;
       }
-      const name = QCNames.clean(data.name, 'Remote Node');
+      const name = QCNames.clean(data.name, 'Remote Player');
       const theme = data.theme || 'green';
       const uid = QCId.clean(data.uid);
       if (existing) {
@@ -290,7 +290,7 @@ function wireClientConnection(conn) {
   conn.on('close', () => {
     clientConns = clientConns.filter(c => c.conn !== conn);
     emitLobbyUpdate();
-    if (netEvents.onConnectionLost) netEvents.onConnectionLost('A player disconnected');
+    if (netEvents.onConnectionLost) netEvents.onConnectionLost('A player disconnected', conn.peer);
   });
 
   conn.on('error', (err) => {
@@ -413,7 +413,7 @@ function broadcastAbort() {
 function joinRoom(code, name, _order, _i, _retried) {
   destroyPeer();
   netMode = 'client';
-  displayName = QCNames.clean(name, 'Remote Node');
+  displayName = QCNames.clean(name, 'Remote Player');
   roomCode = String(code || '').trim().toUpperCase();
   if (roomCode.length < 4) {
     if (netEvents.onError) netEvents.onError('Enter a valid 4-letter room code');

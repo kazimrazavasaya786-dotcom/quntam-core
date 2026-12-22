@@ -59,6 +59,17 @@
         catchUp();
       }
     }
+    // This player pressed Got it (or it timed out): carry on to the next round without waiting for the host
+    window.qcRuleRead = () => {
+      if (!isOnlineClient() || gameState.phase !== 'rule_notice') return;
+      gameState.ruleNoticeQueue = [];
+      gameState.meltdownBegin = false; gameState.rulePopupBegin = true;
+      finishMeltdownAndAdvanceRound();
+      window.qcGuestEnd = null;
+      beginBtn.textContent = roundStartLabel();
+      beginBtn.style.display = window.qcDead && window.qcDead() ? 'none' : 'block';
+      catchUp();
+    };
     beginBtn.addEventListener('click', () => {
       if (!isOnlineClient()) return;
       const ph = gameState.phase;
@@ -129,7 +140,41 @@
         net.events.onClientInput(m.peerId, m.data);
       });
     }
+    /* A player whose connection is gone cannot come back into a running match, so stop waiting for them */
+    const gone = new Set();
+    function dropGone() {
+      if (!gone.size || !isOnlineHost() || !['arena', 'input', 'rule_notice'].includes(gameState.phase)) return false;   // during results: applied when the next round starts
+      let dropped = false;
+      gone.forEach((peer) => {
+        const p = gameConfig.players.find((x) => x.id === peerToPlayerMap[peer]);
+        gone.delete(peer);
+        if (!p || !p.isAlive) return;
+        p.isAlive = false; p.stability = -10; p.lastChoice = null; dropped = true;
+        early.delete(p.id);
+        updatePlayerLiquidUI(p.id);
+        const badge = document.getElementById(`node-val-${p.id}`);
+        if (badge) { badge.textContent = 'OFFLINE'; badge.className = 'node-value-badge disqualified'; }
+      });
+      if (dropped) {
+        syncRulesForAliveCount();
+        setTimeout(() => {
+          const left = gameConfig.players.filter((p) => p.isAlive);
+          if (gameState.phase === 'game_over' || gameState.phase === 'setup') return;
+          if (left.length <= 1) declareGameOver(left);
+          else if (gameState.phase === 'input') window.checkAllInputsReceived();
+        }, 0);
+      }
+      return dropped;
+    }
+    const lost = net.events.onConnectionLost;
+    net.events.onConnectionLost = (message, peer) => {
+      if (lost) lost(message, peer);
+      if (!isOnlineHost() || !peer || gameState.phase === 'setup' || gameState.phase === 'game_over') return;
+      gone.add(peer);
+      if (dropGone()) net.broadcastState({ gameConfig, gameState, peerToPlayerMap });
+    };
     net.broadcastState = (data) => {
+      dropGone();
       const g = data.gameState;
       if (g.currentRound === 1 && g.phase === 'setup') early.clear();
       if (early.size && (g.phase === 'arena' || g.phase === 'input')) setTimeout(takeEarly, 0);

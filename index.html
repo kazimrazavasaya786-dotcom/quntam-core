@@ -137,7 +137,7 @@
 
       <div class="setup-section elimination-rules-section" hidden style="display: none;">
         <h3>3. Add Elimination Rules From Start</h3>
-        <p class="setup-hint">Choose which elimination protocols activate from Round 1. Unmarked rules are added automatically when a node is eliminated.</p>
+        <p class="setup-hint">Choose which elimination protocols activate from Round 1. Unmarked rules are added automatically when a player is eliminated.</p>
         <button type="button" id="btn-elimination-rules" class="btn btn-secondary btn-setup-panel">Add Elimination Rules From Start</button>
         <p id="elimination-rules-summary" class="elimination-rules-summary">No rules selected — all added on elimination</p>
       </div>
@@ -288,7 +288,7 @@
         <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="var(--accent-green)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="green-glow" style="margin: 1rem auto;"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></svg>
       </div>
       <div class="victory-winner-box">
-        <div style="font-size: 0.85rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 0.5rem;">System Survivor Node:</div>
+        <div style="font-size: 0.85rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 0.5rem;">System Survivor Player:</div>
         <div id="victory-winner-name" class="victory-winner-name green-glow">Administrator</div>
       </div>
       <p style="color: var(--text-secondary); font-size: 0.95rem; line-height: 1.5; max-width: 450px; margin: 0 auto;">
@@ -297,7 +297,7 @@
       
       <!-- Rematch / Streak Panel -->
       <div id="victory-rematch-panel" class="victory-rematch-panel" style="display: none;">
-        <div class="streak-badge" id="victory-streak-badge">🔥 NODE: 0 GAME WIN STREAK</div>
+        <div class="streak-badge" id="victory-streak-badge">🔥 PLAYER: 0 GAME WIN STREAK</div>
         <div class="rematch-timer-text">Auto-Rematch starting in <span id="rematch-timer-val" class="rematch-timer-val">10</span>s...</div>
         <div class="victory-rematch-buttons">
           <button id="btn-rematch-now" class="btn btn-rematch-now">Rematch Now</button>
@@ -346,7 +346,7 @@
 
       <p class="elimination-rules-intro">
         Tick any rule to activate it from <strong style="color: var(--accent-cyan);">Round 1</strong>.
-        Leave rules unmarked and they will be added automatically when a node is eliminated.
+        Leave rules unmarked and they will be added automatically when a player is eliminated.
         An <strong style="color: var(--accent-orange);">Adaptive Protocol Engine</strong> also watches play and invents new rules if the meta becomes too predictable.
       </p>
 
@@ -356,7 +356,7 @@
           <span class="rule-checkbox" aria-hidden="true"></span>
           <div class="rule-info">
             <div class="rule-name">Disqualification Protocol</div>
-            <div class="rule-desc">If multiple nodes select the exact same value, they are immediately disqualified and receive a stability penalty. Active when 4 or fewer nodes remain.</div>
+            <div class="rule-desc">If multiple players select the exact same value, they are immediately disqualified and receive a stability penalty. Active when 4 or fewer players remain.</div>
           </div>
         </label>
 
@@ -365,7 +365,7 @@
           <span class="rule-checkbox" aria-hidden="true"></span>
           <div class="rule-info">
             <div class="rule-name">Precision Target Spike</div>
-            <div class="rule-desc">If a node hits the target value precisely, all other nodes suffer double stability depletion (-2 points). Active when 3 or fewer nodes remain.</div>
+            <div class="rule-desc">If a player hits the target value precisely, all other players suffer double stability depletion (-2 points). Active when 3 or fewer players remain.</div>
           </div>
         </label>
 
@@ -374,7 +374,7 @@
           <span class="rule-checkbox" aria-hidden="true"></span>
           <div class="rule-info">
             <div class="rule-name">Quantum Zero-One Override</div>
-            <div class="rule-desc">In 1v1 shutdown mode, if one node chooses 0 and the other chooses 100, the node choosing 100 overrides all calculations and wins. Active when exactly 2 nodes remain.</div>
+            <div class="rule-desc">In 1v1 shutdown mode, if one player chooses 0 and the other chooses 100, the player choosing 100 overrides all calculations and wins. Active when exactly 2 players remain.</div>
           </div>
         </label>
       </div>
