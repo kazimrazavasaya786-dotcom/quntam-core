@@ -1,0 +1,411 @@
+
+
+  <!-- 3D layers (Three.js). Background reactor + foreground plasma tubes -->
+  <canvas id="bg3d" aria-hidden="true"></canvas>
+  <canvas id="stage3d" aria-hidden="true"></canvas>
+
+  <!-- Audio Toggle Button -->
+  <button id="audio-toggle-btn" class="audio-toggle-btn" title="Toggle Sound">
+    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="audio-icon-on"><path d="M11 5L6 9H2v6h4l5 4V5z"></path><path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path><path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path></svg>
+  </button>
+
+  <div class="container">
+    <header>
+      <h1>Read Mind and Win</h1>
+      <div class="subtitle">Number Duel &bull; Game of Rationality</div>
+      <p class="hero-tag">Everyone secretly picks a number from 0 to 100. Land closest to 80% of the average and you survive the round.</p>
+    </header>
+
+    <!-- 1. SETUP SCREEN -->
+    <div id="setup-screen" class="screen glass-panel setup-card active">
+      <div class="setup-section" id="mode-selection-section">
+        <h3>Game Mode</h3>
+        <div class="setup-row mode-buttons">
+          <button id="btn-mode-local" class="btn">Local Play</button>
+          <button id="btn-mode-friends" class="btn btn-secondary">Play with Friends</button>
+          <button id="btn-mode-online" class="btn btn-secondary">Play Online</button>
+        </div>
+        <div id="friends-options" class="setup-row mode-buttons friends-options" style="display: none;">
+          <button id="btn-mode-host" class="btn btn-secondary">Host a Room</button>
+          <button id="btn-mode-join" class="btn btn-secondary">Join a Room</button>
+        </div>
+        <p class="mode-hint">
+          Friends: share a room code. Online: get matched with other players and play for coins.
+        </p>
+      </div>
+      
+      <!-- ONLINE JOIN LOBBY (Hidden by default) -->
+      <div id="online-join-section" class="setup-section" style="display: none; text-align: center;">
+        <h3>Join a Room</h3>
+        <div class="online-form">
+          <input type="text" id="join-player-name" class="online-input" placeholder="Your display name" maxlength="20" readonly title="Your name can be changed with a Name Change Card in the Shop">
+          <input type="text" id="join-room-code" class="online-input online-code" placeholder="Room code" maxlength="4">
+          <button id="btn-join-room" class="btn online-input">Connect</button>
+        </div>
+        <div id="join-status-msg" class="join-status-msg"></div>
+        <div id="net-status-join" class="net-status" style="display:none"></div>
+        <div id="join-lobby-list" class="lobby-list" style="display: none;"></div>
+      </div>
+
+      <!-- ONLINE HOST LOBBY (Hidden by default) -->
+      <div id="online-host-section" class="setup-section" style="display: none; text-align: center;">
+        <h3>Host Lobby</h3>
+        <div class="online-form">
+          <input type="text" id="host-player-name" class="online-input" placeholder="Your display name" maxlength="20" value="Host" readonly title="Your name can be changed with a Name Change Card in the Shop">
+        </div>
+        <div class="room-code-box">
+          <div class="room-code-label">Share this room code</div>
+          <div id="host-room-code" class="room-code-value">----</div>
+          <div id="net-status-host" class="net-status" style="display:none"></div>
+          <button id="btn-copy-room-code" class="btn btn-secondary btn-copy-code">Copy Code</button>
+        </div>
+        <div class="host-join-count">
+          Friends joined: <span id="connected-players-count">0</span>
+          <span class="host-join-note"> — empty seats become AI</span>
+        </div>
+        <div id="host-lobby-list" class="lobby-list"></div>
+        <p class="host-lobby-hint">
+          When you start, you and joined friends become human nodes. Extra seats fill with AI automatically.
+        </p>
+      </div>
+
+      <!-- STANDARD SETUP (Hidden if joining) -->
+      <div id="online-queue-section" class="setup-section" style="display: none; text-align: center;">
+        <h3>Play Online</h3>
+        <div id="queue-info" class="queue-info">
+          <p><strong>Entry fee:</strong> 25 coins, taken only when the match starts.</p>
+          <p><strong>Winner gets back:</strong> 50 coins (3 players), 75 coins (4 players) or 100 coins (5 players).</p>
+          <p><strong>Net result:</strong> win +25 / +50 / +75, lose &minus;25. No other coins are earned in online matches.</p>
+          <p>A match needs at least 3 players. Leaving a match forfeits your entry fee.</p>
+          <p>Your coins: <strong id="queue-balance" class="queue-gold">0</strong></p>
+        </div>
+        <button type="button" id="btn-find-match" class="btn btn-center">Find Match</button>
+        <div id="queue-live" style="display: none;">
+          <div id="queue-status" class="queue-status">Searching for players...</div>
+          <div class="queue-count"><strong id="queue-count">1</strong> / 5 players</div>
+          <div id="queue-names" class="queue-names"></div>
+          <div class="queue-bar"><div id="queue-bar-fill"></div></div>
+          <div id="queue-timer" class="queue-timer">60s left to find a match</div>
+          <button type="button" id="btn-cancel-queue" class="btn btn-secondary btn-center">Cancel</button>
+        </div>
+        <div id="queue-result" class="queue-result" aria-live="polite"></div>
+      </div>
+
+      <details class="setup-section stats-panel">
+        <summary>Your Stats</summary>
+        <p class="mode-note">Saved on this device only.</p>
+        <div id="archives-list"></div>
+      </details>
+
+      <div id="standard-setup-sections">
+        <div class="setup-section">
+        <h3>1. Players</h3>
+        <div class="setup-row nodes-count-row">
+          <span class="node-label nodes-count-label">Number of Players</span>
+          <div class="nodes-count-buttons">
+            <button type="button" id="btn-nodes-3" class="btn btn-secondary btn-nodes" aria-pressed="false">3 Players</button>
+            <button type="button" id="btn-nodes-4" class="btn btn-secondary btn-nodes" aria-pressed="false">4 Players</button>
+            <button type="button" id="btn-nodes-5" class="btn btn-nodes" aria-pressed="true">5 Players</button>
+          </div>
+        </div>
+        <div class="setup-row nodes-count-row" id="ai-level-row">
+          <span class="node-label nodes-count-label">AI Difficulty</span>
+          <div class="nodes-count-buttons">
+            <button type="button" id="btn-ai-easy" class="btn btn-secondary btn-nodes" aria-pressed="false">Easy</button>
+            <button type="button" id="btn-ai-medium" class="btn btn-nodes" aria-pressed="true">Medium</button>
+            <button type="button" id="btn-ai-hard" class="btn btn-secondary btn-nodes" aria-pressed="false">Hard</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="setup-section">
+        <h3>2. Player Setup</h3>
+        <div id="node-config-list" class="node-config-list">
+          <!-- JS will populate rows for players here -->
+        </div>
+      </div>
+
+      <div class="setup-section elimination-rules-section" hidden style="display: none;">
+        <h3>3. Add Elimination Rules From Start</h3>
+        <p class="setup-hint">Choose which elimination protocols activate from Round 1. Unmarked rules are added automatically when a node is eliminated.</p>
+        <button type="button" id="btn-elimination-rules" class="btn btn-secondary btn-setup-panel">Add Elimination Rules From Start</button>
+        <p id="elimination-rules-summary" class="elimination-rules-summary">No rules selected — all added on elimination</p>
+      </div>
+
+      </div> <!-- End standard-setup-sections -->
+
+      <button id="btn-start-game" class="btn btn-center">
+        <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+        Initialize Sequence
+      </button>
+    </div>
+
+    <!-- 2. SECRET TURN OVERLAY -->
+    <div id="turn-screen" class="turn-overlay" style="display: none;">
+      <div class="glass-panel turn-input-card">
+        <div class="turn-instruction">SECRET NUMBER</div>
+        <div class="turn-player-name" id="turn-player-name">Player</div>
+        <p class="pass-device-prompt" id="turn-prompt">
+          Pass the device to this player. Make sure nobody else can see the screen.
+        </p>
+        <button id="btn-access-confirm" class="btn">Access Terminal</button>
+        
+        <div id="turn-input-controls" style="display: none; animation: fadeIn 0.3s ease-out;">
+          <p class="turn-mult" id="turn-mult"></p>
+          <div id="duel-choices" class="duel-choices" style="display: none;">
+            <button type="button" class="duel-choice-btn" data-value="0">0</button>
+            <button type="button" class="duel-choice-btn" data-value="1">1</button>
+            <button type="button" class="duel-choice-btn" data-value="100">100</button>
+          </div>
+          <div class="slider-container">
+            <div class="slider-value-wrapper">
+              <button type="button" id="btn-slider-minus" class="btn-slider-adj" title="Decrease Value">-</button>
+              <div class="slider-val-display" id="slider-val-display">50</div>
+              <button type="button" id="btn-slider-plus" class="btn-slider-adj" title="Increase Value">+</button>
+            </div>
+            <input type="range" id="node-input-slider" min="0" max="100" value="50">
+          </div>
+          <button id="btn-lock-input" class="btn btn-center">Lock Value</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3. ARENA PLAY SCREEN -->
+    <div id="arena-screen" class="screen arena-grid">
+      <div class="arena-main">
+        <!-- Scale visualization -->
+        <div class="glass-panel scale-card">
+          <div class="scale-header">
+            <div class="scale-title">Dynamic Stability Scale</div>
+            <div class="lcd-readout">
+              <div class="lcd-block">
+                <span class="lcd-label">Average</span>
+                <span class="lcd-value" id="lcd-average">--.--</span>
+              </div>
+              <div class="lcd-block">
+                <span class="lcd-label" id="lcd-target-label">Target ×0.8</span>
+                <span class="lcd-value result" id="lcd-target">--.--</span>
+              </div>
+            </div>
+          </div>
+          
+          <div class="scale-track-container" id="scale-track-container">
+            <div class="scale-ticks" id="scale-ticks"></div>
+            <div id="scale-plots"></div>
+          </div>
+          
+          <!-- Meta predictability threat meter -->
+          <div class="threat-meter-container" id="threat-meter-container">
+            <div class="threat-meter-header">
+              <span class="threat-meter-label">Meta Predictability Threat</span>
+              <span class="threat-meter-value stable" id="threat-meter-value">0% (STABLE)</span>
+            </div>
+            <div class="threat-meter-bar-wrapper">
+              <div class="threat-meter-bar stable" id="threat-meter-bar" style="width: 0%;"></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Nodes Display -->
+        <div id="nodes-container" class="nodes-container">
+          <!-- Dynamic node seats filled here -->
+        </div>
+      </div>
+
+      <div class="arena-sidebar">
+        <!-- Control / Action panel -->
+        <div class="glass-panel sidebar-card arena-controls-card">
+          <div class="sidebar-title controls-title">Arena Controls</div>
+          <div class="arena-controls-inner">
+            <div id="round-number-lcd" class="round-number-lcd">
+              Round 1
+            </div>
+            
+            <p id="arena-instructions" class="arena-instructions">
+              Initialize choices. Turn inputs required.
+            </p>
+
+            <!-- Same Average / Target readout as the top right corner, repeated here above the input button -->
+            <div class="lcd-mirror" id="lcd-mirror">
+              <div class="lcd-readout">
+                <div class="lcd-block">
+                  <span class="lcd-label">Average</span>
+                  <span class="lcd-value" id="lcd-mirror-average">--.--</span>
+                </div>
+                <div class="lcd-block">
+                  <span class="lcd-label" id="lcd-mirror-label">Target ×0.8</span>
+                  <span class="lcd-value result" id="lcd-mirror-target">--.--</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="arena-action-row">
+              <button id="btn-arena-action" class="btn btn-arena-action">
+                Meltdowns and Begin
+              </button>
+              <button id="btn-abort-game" class="btn btn-secondary btn-danger btn-abort">
+                Abort
+              </button>
+            </div>
+          </div>
+          
+          <div class="protocol-strip">
+            <div class="protocol-strip-label">Protocols</div>
+            <div id="active-rules-tags" class="active-rules-tags">
+              <!-- JS will fill with rules tags -->
+            </div>
+          </div>
+        </div>
+
+        <!-- Log Panel (collapsed on mobile) -->
+        <div class="glass-panel sidebar-card logs-card">
+          <button type="button" id="btn-toggle-logs" class="logs-toggle" aria-expanded="false">
+            <span class="sidebar-title" style="margin:0;border:0;padding:0;">Mainframe Logs</span>
+            <span class="logs-toggle-icon">▸</span>
+          </button>
+          <div id="history-logs" class="history-logs">
+            <div style="color: var(--text-secondary); font-size: 0.85rem; font-style: italic; text-align: center; margin-top: 2rem;">No logs generated.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 4. VICTORY / GAME OVER SCREEN -->
+    <div id="victory-screen" class="screen glass-panel victory-card">
+      <div class="victory-title">Sequence Completed</div>
+      <div id="victory-icon-container">
+        <!-- SVG graphic for victory -->
+        <svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="var(--accent-green)" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" class="green-glow" style="margin: 1rem auto;"><circle cx="12" cy="12" r="10"></circle><path d="m9 12 2 2 4-4"></path></svg>
+      </div>
+      <div class="victory-winner-box">
+        <div style="font-size: 0.85rem; color: var(--text-secondary); text-transform: uppercase; letter-spacing: 1px; margin-bottom: 0.5rem;">System Survivor Node:</div>
+        <div id="victory-winner-name" class="victory-winner-name green-glow">Administrator</div>
+      </div>
+      <p style="color: var(--text-secondary); font-size: 0.95rem; line-height: 1.5; max-width: 450px; margin: 0 auto;">
+        The system stability has stabilized. The remaining Node core has successfully cleared the mainframe shutdown sequence. All other nodes have been flushed.
+      </p>
+      
+      <!-- Rematch / Streak Panel -->
+      <div id="victory-rematch-panel" class="victory-rematch-panel" style="display: none;">
+        <div class="streak-badge" id="victory-streak-badge">🔥 NODE: 0 GAME WIN STREAK</div>
+        <div class="rematch-timer-text">Auto-Rematch starting in <span id="rematch-timer-val" class="rematch-timer-val">10</span>s...</div>
+        <div class="victory-rematch-buttons">
+          <button id="btn-rematch-now" class="btn btn-rematch-now">Rematch Now</button>
+          <button id="btn-rematch-cancel" class="btn btn-secondary">Cancel</button>
+        </div>
+      </div>
+
+      <button id="btn-restart-game" class="btn btn-center">
+        Reinitialize Mainframe
+      </button>
+    </div>
+  </div>
+
+  <!-- NAME GATE (first screen) -->
+  <div id="name-gate" class="turn-overlay name-gate" style="display: none; z-index: 250;">
+    <div class="glass-panel name-gate-card">
+      <div class="turn-instruction">WELCOME</div>
+      <h2 class="name-gate-title">What should we call you?</h2>
+      <input type="text" id="player-name-input" maxlength="20" placeholder="Enter your name" autocomplete="off">
+      <div id="name-gate-error" class="name-gate-error" aria-live="polite"></div>
+      <button type="button" id="btn-name-continue" class="btn btn-center">Continue</button>
+    </div>
+  </div>
+
+  <!-- HOW TO PLAY POPUP (shown after the name is entered) -->
+  <div id="protocols-modal" class="turn-overlay protocols-modal" style="display: none; z-index: 200;">
+    <div class="glass-panel protocols-panel">
+      <div class="turn-instruction protocols-title">HOW TO PLAY</div>
+
+      <div class="protocols-body">
+        <div>Everyone secretly picks a number from <strong style="color: var(--accent-cyan);">0 to 100</strong>. Land closest to <strong style="color: var(--accent-cyan);">80% of the average</strong> and you survive the round.</div>
+
+        <div>You have to <strong style="color: var(--text-primary);">read other minds</strong>: predict their numbers, then pick <strong style="color: var(--accent-orange);">20% lower</strong>.</div>
+
+        <div>Whoever reaches <strong style="color: var(--accent-orange);">-10 stability</strong> is eliminated.</div>
+      </div>
+
+      <button id="btn-close-protocols" class="btn btn-center">Got it, let's play</button>
+    </div>
+  </div>
+
+  <!-- ELIMINATION RULES SETUP MODAL -->
+  <div id="elimination-rules-modal" class="turn-overlay elimination-rules-modal" style="display: none; z-index: 200;">
+    <div class="glass-panel elimination-rules-panel">
+      <div class="turn-instruction elimination-rules-title">ADD ELIMINATION RULES FROM START</div>
+
+      <p class="elimination-rules-intro">
+        Tick any rule to activate it from <strong style="color: var(--accent-cyan);">Round 1</strong>.
+        Leave rules unmarked and they will be added automatically when a node is eliminated.
+        An <strong style="color: var(--accent-orange);">Adaptive Protocol Engine</strong> also watches play and invents new rules if the meta becomes too predictable.
+      </p>
+
+      <div class="elimination-rules-list">
+        <label class="rule-toggle-card" id="rule-card-1" for="rule-check-1">
+          <input type="checkbox" id="rule-check-1" class="rule-pick-input">
+          <span class="rule-checkbox" aria-hidden="true"></span>
+          <div class="rule-info">
+            <div class="rule-name">Disqualification Protocol</div>
+            <div class="rule-desc">If multiple nodes select the exact same value, they are immediately disqualified and receive a stability penalty. Active when 4 or fewer nodes remain.</div>
+          </div>
+        </label>
+
+        <label class="rule-toggle-card" id="rule-card-2" for="rule-check-2">
+          <input type="checkbox" id="rule-check-2" class="rule-pick-input">
+          <span class="rule-checkbox" aria-hidden="true"></span>
+          <div class="rule-info">
+            <div class="rule-name">Precision Target Spike</div>
+            <div class="rule-desc">If a node hits the target value precisely, all other nodes suffer double stability depletion (-2 points). Active when 3 or fewer nodes remain.</div>
+          </div>
+        </label>
+
+        <label class="rule-toggle-card" id="rule-card-3" for="rule-check-3">
+          <input type="checkbox" id="rule-check-3" class="rule-pick-input">
+          <span class="rule-checkbox" aria-hidden="true"></span>
+          <div class="rule-info">
+            <div class="rule-name">Quantum Zero-One Override</div>
+            <div class="rule-desc">In 1v1 shutdown mode, if one node chooses 0 and the other chooses 100, the node choosing 100 overrides all calculations and wins. Active when exactly 2 nodes remain.</div>
+          </div>
+        </label>
+      </div>
+
+      <button type="button" id="btn-close-elimination-rules" class="btn btn-center">Save &amp; Close</button>
+    </div>
+  </div>
+
+  <!-- ROUND EXPLAINER (first match ever, round 1 only) -->
+  <div id="round-explainer-modal" class="turn-overlay explainer-modal" style="display: none; z-index: 205;">
+    <div class="glass-panel explainer-card">
+      <div class="turn-instruction" id="explainer-title">ROUND 1 RESULT</div>
+      <div class="explainer-lines">
+        <p>The average is <strong id="ex-average">--</strong>.</p>
+        <p>After multiplying by <strong id="ex-mult">0.8</strong> (which means taking <strong id="ex-pct">80%</strong> of the average), the target is <strong id="ex-target">--</strong>.</p>
+        <p id="ex-winner-line"></p>
+      </div>
+        <p id="ex-corner-note" style="display: none;">The <strong>average</strong> and <strong>target</strong> are shown above the input button for every round.</p>
+      <p class="explainer-note" id="ex-first-game-note">This guide only appears in your first game, for the first 3 rounds.</p>
+      <button type="button" id="btn-close-explainer" class="btn btn-center">Continue</button>
+    </div>
+  </div>
+
+  <!-- ROUND MULTIPLIER POPUP -->
+  <div id="multiplier-popup" class="turn-overlay rule-notice-modal" style="display: none; z-index: 215;">
+    <div class="glass-panel rule-notice-panel multiplier-popup-panel">
+      <div class="rule-notice-badge" id="multiplier-popup-round">ROUND 1</div>
+      <div class="turn-instruction rule-notice-title">New Multiplier</div>
+      <div class="multiplier-popup-value" id="multiplier-popup-value">×0.8</div>
+      <p class="rule-notice-desc" id="multiplier-popup-desc"></p>
+      <button type="button" id="btn-ack-multiplier" class="btn btn-center">Got It</button>
+    </div>
+  </div>
+
+  <!-- ELIMINATION RULE NOTICE -->
+  <div id="rule-notice-modal" class="turn-overlay rule-notice-modal" style="display: none; z-index: 210;">
+    <div class="glass-panel rule-notice-panel">
+      <div class="rule-notice-badge" id="rule-notice-badge">ELIMINATION PROTOCOL ADDED</div>
+      <div class="turn-instruction rule-notice-title" id="rule-notice-title">Rule Name</div>
+      <p class="rule-notice-desc" id="rule-notice-desc"></p>
+      <p class="rule-notice-context" id="rule-notice-context"></p>
+      <button type="button" id="btn-ack-rule-notice" class="btn btn-center">Acknowledge Protocol</button>
+    </div>
+  </div>

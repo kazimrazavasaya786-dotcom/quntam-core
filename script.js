@@ -84,14 +84,14 @@ const RULE_DEFINITIONS = {
     name: 'Disqualification Protocol',
     shortTag: 'Disqual. Override',
     desc: 'If multiple nodes select the exact same value, they are immediately disqualified and receive a stability penalty.',
-    trigger: 'Added when every player picks 5 or lower before round 8, at round 8 otherwise, or when a player is eliminated in a 4 or 5 player match that has not collapsed.',
+    trigger: 'Added whenever every player picks 5 or lower, at round 8 otherwise, or when a player is eliminated in a 4 or 5 player match that has not collapsed.',
     source: 'classic'
   },
   2: {
     name: 'Precision Target Spike',
     shortTag: 'Precision Spike',
     desc: 'If a node hits the target value precisely, all other nodes suffer double stability depletion (-2 points).',
-    trigger: 'Added only in 4 and 5 player matches where the numbers collapsed early, once players are eliminated. Never added in the final duel.',
+    trigger: 'Added only in 4 and 5 player matches where the numbers collapsed, once players are eliminated. Never added in the final duel.',
     source: 'classic'
   },
   3: {
@@ -104,8 +104,8 @@ const RULE_DEFINITIONS = {
   multiplier: {
     name: 'Shifting Multiplier',
     shortTag: 'Shifting Mult',
-    desc: 'The target multiplier is now a random value from ×1.1 to ×1.5 each round (the target is higher than the average). A popup announces it before inputs open.',
-    trigger: 'Switches on whenever every player picks 5 or lower. When every player picks 95 or higher it returns to ×0.8. This repeats all match.',
+    desc: 'The target multiplier becomes ×1.2, so the target is 20% higher than the average. A popup announces the change.',
+    trigger: 'Switches on (×1.2) whenever every player picks 5 or lower.',
     source: 'classic'
   }
 };
@@ -180,11 +180,13 @@ let gameState = {
   ruleNoticeQueue: [],
   directorLastInjectRound: 0,
   lastDirectorReason: '',
-  multiplier: 0.8, // x0.8 normally; x1.1 to x1.5 while the Shifting Multiplier is on
-  multMode: 'normal', // 'normal' (x0.8) or 'high' (x1.1-x1.5). Flips whenever every player picks <=5 (high) or >=95 (normal)
+  multiplier: 0.8, // x0.8 normally; x1.2 while the Shifting Multiplier is on
+  multMode: 'normal', // 'normal' (x0.8) or 'high' (x1.2). Flips whenever every player picks <=5 (high) or >=95 (normal)
   multAnnounceRound: 0, // round in which the popup must show even though the rule is off (return to x0.8)
-  collapse: false, // true once every player picked 5 or lower before round 8
-  ruleReasons: {}
+  collapse: false, // true once every player has picked 5 or lower in a round (any round)
+  ruleReasons: {},
+  rulePopupBegin: false, // true for the round that starts right after a rule popup: its button reads "Meltdowns and Begin" and uses the Settings seconds (default 20)
+  meltdownBegin: false // true for the round that starts right after a REAL meltdown (a player reached -10): only then the button reads "Begin Inputs" with 5 seconds
 };
 
 let peerToPlayerMap = {}; // mapping of peerId -> playerId
@@ -259,10 +261,28 @@ const btnAckRuleNotice = document.getElementById('btn-ack-rule-notice');
 
 const defaultNames = ['Player 1', 'AI 1', 'AI 2', 'AI 3', 'AI 4'];
 let playerName = ''; // set on the welcome screen
+// Final duel (2 players left): the only numbers that can be picked
+const DUEL_VALUES = [0, 1, 100];
+function isDuelInput() { return gameConfig && gameConfig.players && gameConfig.players.filter(p => p.isAlive).length === 2; }
+function snapDuel(v) {
+  v = Number(v);
+  if (DUEL_VALUES.indexOf(v) !== -1) return v;
+  return v <= 0.5 ? 0 : (v <= 50.5 ? 1 : 100);
+}
 let explainerMatch = false;      // true only during the player's very first match
 let clientMatchCounted = false;  // online clients count their match once
 let explainedLen = 0;            // rounds already explained (online clients)
 function getPlayerName() { return playerName || 'Player 1'; }
+
+// Makes any text safe to put inside innerHTML or inside a quoted HTML attribute (player names come from other players)
+function escapeHTML(s) {
+  return String(s == null ? '' : s).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
+}
+
+// True for a seat that has the same name as this player but is a different player (it must never touch this player's profile or coins)
+function isSameNameOtherSeat(p) {
+  return !!p && p.name === getPlayerName() && typeof myPlayerId !== 'undefined' && myPlayerId !== null && p.id !== myPlayerId;
+}
 const aiPersonalities = ['rationalist', 'analyst', 'maverick', 'defender'];
 
 function isOnlineHost() {
@@ -317,7 +337,7 @@ function renderLobbyList(containerId, lobby) {
   el.style.display = 'block';
   el.innerHTML = lobby.map((p, i) => `
     <div style="display:flex;justify-content:space-between;align-items:center;padding:0.4rem 0.55rem;margin-bottom:0.35rem;background:rgba(255,255,255,0.03);border:1px solid rgba(0,229,255,0.12);border-radius:6px;font-size:0.85rem;">
-      <span>${p.name || ('Player ' + (i + 1))}</span>
+      <span>${escapeHTML(p.name || ('Player ' + (i + 1)))}</span>
       <span style="color:var(--accent-cyan);font-size:0.7rem;text-transform:uppercase;letter-spacing:0.5px;">${p.isHost ? 'Host' : 'Joined'}</span>
     </div>
   `).join('');
@@ -340,7 +360,60 @@ function openTurnInputFor(playerName) {
     turnPrompt.textContent = 'Please pass control to this administrator. Ensure all other administrators cannot view the input console.';
     turnInputControls.style.display = 'none';
   }
+
+  // Final duel: show only the 0 / 1 / 100 buttons instead of the slider
+  const duel = isDuelInput();
+  const duelBox = document.getElementById('duel-choices');
+  const sliderBox = document.querySelector('.slider-container');
+  if (duelBox) {
+    duelBox.style.display = duel ? 'flex' : 'none';
+    duelBox.querySelectorAll('.duel-choice-btn').forEach(b => b.classList.remove('selected'));
+  }
+  if (sliderBox) sliderBox.style.display = duel ? 'none' : '';
+  btnLockInput.disabled = duel;   // in the duel, Lock Value unlocks once a number is chosen
   switchScreen('turn');
+}
+
+// ---- Joined players: every player presses their own Begin. Only the host starts the match and sets the seconds ----
+let holdArenaBroadcast = false;   // while a step chains (meltdown check -> next round -> inputs), joined players get ONE state at the end, not a flash of each part
+let guestRuleQueue = [];          // joined players: this player's OWN copy of the rule popups still to read (the host closing its own popup does not close theirs)
+function guestRuleOpen() { return isOnlineClient() && guestRuleQueue.length > 0; }
+function guestAckRule() {
+  if (!guestRuleQueue.length) return;
+  guestRuleQueue.shift();
+  if (guestRuleQueue.length) showRuleNotice(guestRuleQueue[0], { announce: true });
+  else hideRuleNoticeModal();
+}
+let guestBeganRound = 0;   // round in which this device already opened its own number picker
+let guestBeganAt = 0;      // when this device opened its own picker: this player's own 3 minutes count from here
+
+// A meltdown is pending when a living player has reached -10 this round (that player goes offline when the button is pressed).
+// The button is always "Meltdowns and Begin": 5 seconds when a meltdown is pending, otherwise the Settings seconds.
+function meltdownPending() { return gameConfig.players.some(p => p.isAlive && p.stability <= -10); }
+
+// Round start button. "Begin Inputs" (5 seconds) is ONLY for the round right after a real meltdown.
+// Every other round (round 1, normal rounds, after a rule popup) reads "Meltdowns and Begin" and uses the Settings seconds.
+function beginInputsMode() { return !!gameState.meltdownBegin && !gameState.rulePopupBegin; }
+function roundStartLabel() { return beginInputsMode() ? 'Begin Inputs' : 'Meltdowns and Begin'; }
+
+function qcGuestBegin() {
+  if (!isOnlineClient()) return;
+  const me = gameConfig.players.find(p => p.id === myPlayerId);
+  if (!me || !me.isAlive || me.lastChoice !== null) return;
+  if (gameState.phase !== 'arena' && gameState.phase !== 'input') return;
+  if (guestBeganRound === gameState.currentRound) return;
+  guestBeganRound = gameState.currentRound;
+  guestBeganAt = Date.now();
+  // Tell the host this player started their own inputs, so the host counts this player's own 3 minutes
+  if (window.qcSendAction) { try { window.qcSendAction({ action: 'began', round: gameState.currentRound }); } catch (_) {} }
+  playSelectSound();
+  btnArenaAction.style.display = 'none';
+  openTurnInputFor(me.name);
+  lastSyncedPhase = 'input-open';
+}
+function guestPickerOpen() {
+  const me = gameConfig.players.find(p => p.id === myPlayerId);
+  return guestBeganRound === gameState.currentRound && !!me && me.isAlive && me.lastChoice === null;
 }
 
 function syncClientFromHost(payload) {
@@ -355,8 +428,9 @@ function syncClientFromHost(payload) {
   const myPeerId = window.Network.getPeerId();
   myPlayerId = peerToPlayerMap[myPeerId] || null;
 
-  if (gameState.phase !== 'rule_notice') {
-    hideRuleNoticeModal();
+  if (gameState.phase === 'setup' || gameState.phase === 'game_over') guestRuleQueue = [];
+  if (gameState.phase !== 'rule_notice' && !guestRuleOpen()) {
+    hideRuleNoticeModal();   // a joined player's popup stays until THEY close it (or its 20 seconds end)
   }
   if (gameState.phase !== 'arena') {
     hideMultiplierPopup();
@@ -423,10 +497,13 @@ function syncClientFromHost(payload) {
   if (phase === 'input') {
     const me = myPlayerId ? gameConfig.players.find(p => p.id === myPlayerId) : null;
     if (me && me.isAlive && me.lastChoice === null) {
-      if (lastSyncedPhase !== 'input-open') {
-        openTurnInputFor(me.name);
+      // The host starting the round does not open anyone else's picker: each player opens their own (Begin button or when the seconds end)
+      if (guestBeganRound === gameState.currentRound) {
         lastSyncedPhase = 'input-open';
-        playSelectSound();
+      } else {
+        lastSyncedPhase = 'input-begin';
+        if (clientStatus) clientStatus.textContent = `Round ${gameState.currentRound}. Press ${roundStartLabel()} to pick your number.`;
+        switchScreen('arena');
       }
     } else {
       lastSyncedPhase = 'input-wait';
@@ -453,9 +530,8 @@ function syncClientFromHost(payload) {
   }
 
   if (phase === 'reveal') {
-    if (lastSyncedPhase !== 'reveal') playTickSound();
     lastSyncedPhase = phase;
-    if (clientStatus) clientStatus.textContent = 'All values locked. Waiting for host to Execute Evaluation...';
+    if (clientStatus) clientStatus.textContent = 'All values locked. Evaluating automatically...';
     gameConfig.players.forEach(p => {
       if (!p.isAlive) return;
       const badge = document.getElementById(`node-val-${p.id}`);
@@ -471,12 +547,14 @@ function syncClientFromHost(payload) {
   if (phase === 'rule_notice') {
     const isNewNotice = lastSyncedPhase !== 'rule_notice';
     lastSyncedPhase = phase;
-    if (gameState.ruleNoticeQueue && gameState.ruleNoticeQueue.length > 0) {
-      showRuleNotice(gameState.ruleNoticeQueue[0], { announce: isNewNotice });
+    if (isNewNotice && gameState.ruleNoticeQueue && gameState.ruleNoticeQueue.length > 0) {
+      // This player reads their own copy: the host (or anyone else) pressing Got it does not close it for them
+      guestRuleQueue = gameState.ruleNoticeQueue.slice();
+      showRuleNotice(guestRuleQueue[0], { announce: true });
     }
     renderActiveRulesTags();
     if (clientStatus) {
-      clientStatus.textContent = 'New elimination protocol activated. Waiting for host acknowledgment...';
+      clientStatus.textContent = 'New elimination protocol activated. Press Got it when you have read it.';
     }
     switchScreen('arena');
     return;
@@ -490,6 +568,10 @@ function syncClientFromHost(payload) {
     lastSyncedPhase = phase;
     if (gameState.history.length > 0) {
       const lastRound = gameState.history[gameState.history.length - 1];
+      // Same sizzle the host plays when someone loses stability
+      if (isNewReveal && (lastRound.lowTaxHit || Object.values(lastRound.stabilityUpdates || {}).some(v => v < 0))) {
+        setTimeout(playSizzleSound, 600);
+      }
       const winIds = lastRound.winnerIds || (lastRound.winnerId ? [lastRound.winnerId] : []);
       if (isNewReveal) {
         // Fresh transition into reveal — play the scramble animation
@@ -529,18 +611,19 @@ function syncClientFromHost(payload) {
         .join(', ');
       if (clientStatus) {
         clientStatus.textContent = winNames
-          ? `Target ${lastRound.target.toFixed(2)}. ${winNames} win${winNames.includes(',') ? '' : 's'} this round. Waiting for host...`
-          : `Target ${lastRound.target.toFixed(2)}. Waiting for host...`;
+          ? `Target ${lastRound.target.toFixed(2)}. ${winNames} win${winNames.includes(',') ? '' : 's'} this round. Press Meltdowns and Begin to continue.`
+          : `Target ${lastRound.target.toFixed(2)}. Press Meltdowns and Begin to continue.`;
       }
       updateTensionIntensity();
     } else if (clientStatus) {
-      clientStatus.textContent = 'Waiting for host...';
+      clientStatus.textContent = 'Press Meltdowns and Begin to continue.';
     }
     switchScreen('arena');
     return;
   }
 
   if (phase === 'game_over') {
+    if (lastSyncedPhase === 'game_over') return;   // every host update repeats this state: show the ending once
     lastSyncedPhase = phase;
     const survivors = gameConfig.players.filter(p => p.isAlive);
     declareGameOver(survivors);
@@ -551,14 +634,16 @@ function syncClientFromHost(payload) {
   if (phase === 'arena') {
     if (multiplierPopupDue()) showMultiplierPopup();
     if (clientStatus) {
-      clientStatus.textContent = `Round ${gameState.currentRound} — waiting for host to begin inputs.`;
+      clientStatus.textContent = `Round ${gameState.currentRound}. Press ${roundStartLabel()} when you are ready.`;
     }
     gameConfig.players.forEach(p => {
       const badge = document.getElementById(`node-val-${p.id}`);
       if (!badge) return;
-      badge.textContent = p.isAlive ? 'WAITING' : 'OFFLINE';
-      badge.className = p.isAlive ? 'node-value-badge' : 'node-value-badge disqualified';
+      const lockedEarly = p.isAlive && p.type === 'human' && p.lastChoice !== null;   // a player who pressed their own Begin before the host
+      badge.textContent = !p.isAlive ? 'OFFLINE' : (lockedEarly ? 'LOCKED' : 'WAITING');
+      badge.className = !p.isAlive ? 'node-value-badge disqualified' : (lockedEarly ? 'node-value-badge locked' : 'node-value-badge');
     });
+    if (guestPickerOpen()) return;   // this player's own picker is open: do not pull them back to the arena
     switchScreen('arena');
   } else if (screens[phase]) {
     switchScreen(phase);
@@ -618,6 +703,7 @@ function initApp() {
       if (isOnlineClient() && gameState.phase !== 'setup' && gameState.phase !== 'game_over') {
         showDialog({ message: message || 'Disconnected from host' });
         gameState.phase = 'setup';
+        gameState.rulePopupBegin = false; gameState.meltdownBegin = false;
         switchScreen('setup');
         const msg = document.getElementById('join-status-msg');
         if (msg) {
@@ -641,10 +727,11 @@ function initApp() {
     window.Network.events.onClientInput = (peerId, data) => {
       if (!isOnlineHost()) return;
       const pId = peerToPlayerMap[peerId];
+      if (data.choice && typeof data.choice === 'object') return;   // not a number pick (old versions sent multiplier votes): ignore
       if (pId) {
         const player = gameConfig.players.find(p => p.id === pId);
         if (player && player.isAlive && player.lastChoice === null) {
-          player.lastChoice = data.choice;
+          player.lastChoice = isDuelInput() ? snapDuel(data.choice) : data.choice;
           // Refresh waiting UI for host
           const badge = document.getElementById(`node-val-${player.id}`);
           if (badge) {
@@ -676,18 +763,11 @@ function showNetStatus(targetId) {
   const el = document.getElementById(targetId);
   if (!el || !window.Network || !window.Network.diagnose) return;
   el.style.display = 'block';
-  el.textContent = 'Checking connection...';
+  el.textContent = 'Checking room status...';
   window.Network.diagnose().then((d) => {
-    const sv = d.server.ok ? 'Room server OK (' + d.server.ms + ' ms)' : 'Room server NOT reachable (' + d.server.why + ')';
-    const rl = d.ice.relay ? 'relay OK' : (d.ice.srflx ? 'relay missing (direct only)' : 'no relay, no STUN');
-    el.innerHTML = '';
-    const line = document.createElement('div');
-    line.textContent = sv + ' | ' + rl;
-    line.style.color = d.server.ok ? 'var(--accent-cyan)' : 'var(--accent-orange)';
-    const small = document.createElement('div');
-    small.style.opacity = '0.6';
-    small.textContent = d.server.host + ' | ' + d.build;
-    el.appendChild(line); el.appendChild(small);
+    const slow = d.server.ok && !d.server.fallback && d.server.ms > 2500;
+    el.textContent = 'Room status: ' + (!d.server.ok ? 'Not reachable' : slow ? 'Ready (slow connection)' : 'Ready');
+    el.style.color = d.server.ok ? 'var(--accent-cyan)' : 'var(--accent-orange)';
   }).catch(() => { el.textContent = ''; });
 }
 
@@ -937,6 +1017,17 @@ function setupEventListeners() {
     });
   }
 
+  document.querySelectorAll('.duel-choice-btn').forEach(b => {
+    bindClick(b, () => {
+      document.querySelectorAll('.duel-choice-btn').forEach(x => x.classList.remove('selected'));
+      b.classList.add('selected');
+      nodeInputSlider.value = b.dataset.value;
+      sliderValDisplay.textContent = b.dataset.value;
+      btnLockInput.disabled = false;
+      playTickSound();
+    });
+  });
+
   bindClick(btnLockInput, handleLockInput);
 
   // Arena Screen Actions
@@ -961,6 +1052,7 @@ function setupEventListeners() {
       rematchTimerId = null;
     }
     gameState.phase = 'setup';
+    gameState.rulePopupBegin = false; gameState.meltdownBegin = false;
     gameState.ruleNoticeQueue = [];
     hideRuleNoticeModal();
     hideMultiplierPopup();
@@ -987,6 +1079,7 @@ function setupEventListeners() {
     playSelectSound();
     document.getElementById('victory-rematch-panel').style.display = 'none';
     gameState.phase = 'setup';
+    gameState.rulePopupBegin = false; gameState.meltdownBegin = false;
     gameState.ruleNoticeQueue = [];
     hideRuleNoticeModal();
     hideMultiplierPopup();
@@ -1259,7 +1352,7 @@ function renderNodeConfigList() {
     row.innerHTML = `
       <span class="node-label">Player ${i + 1}</span>
       <div>
-        <input type="text" id="node-name-${i}" value="${i === 0 ? getPlayerName() : 'AI ' + i}" placeholder="Name" maxlength="20">
+        <input type="text" id="node-name-${i}" value="${escapeHTML(i === 0 ? getPlayerName() : 'AI ' + i)}" placeholder="Name" maxlength="20"${i === 0 ? ' readonly title="Your name can be changed with a Name Change Card in the Shop"' : ''}>
         <select id="node-ai-personality-${i}" hidden>
           ${aiPersonalities.map(p => `<option value="${p}" ${p === personality ? 'selected' : ''}>${p}</option>`).join('')}
         </select>
@@ -1318,7 +1411,7 @@ function refreshSeatNames() {
       if (nameEl.readOnly || !cur || /^AI \d+$/.test(cur)) {
         nameEl.value = i === 0 ? getPlayerName() : `Player ${i + 1}`;
       }
-      nameEl.readOnly = false;
+      nameEl.readOnly = (i === 0);   // seat 1 is you: your name only changes with a Name Change Card in the Shop
       nameEl.classList.remove('seat-locked');
     }
     updateNodeRowProfileDetails(i);
@@ -1432,6 +1525,7 @@ function startGame() {
     gameConfig.players[0].type = 'human';
     gameConfig.players[0].personality = 'none';
     gameConfig.players[0].name = hostName;
+    gameConfig.players[0].uid = QCId.get();
     gameConfig.players[0].theme = getProfileTheme(hostName);
     updateProfileStats(hostName, { gamesPlayed: (getProfile(hostName).gamesPlayed || 0) + 1 });
 
@@ -1442,6 +1536,7 @@ function startGame() {
         gameConfig.players[i].type = 'human';
         gameConfig.players[i].personality = 'none';
         gameConfig.players[i].name = remote.name || (`Remote ${remoteIndex}`);
+        gameConfig.players[i].uid = QCId.clean(remote.uid);
         gameConfig.players[i].theme = remote.theme || 'green';
         peerToPlayerMap[remote.peerId] = gameConfig.players[i].id;
       } else {
@@ -1449,6 +1544,7 @@ function startGame() {
         const personalitySelect = document.getElementById(`node-ai-personality-${i}`);
         const nameInput = document.getElementById(`node-name-${i}`);
         gameConfig.players[i].type = 'ai';
+        gameConfig.players[i].uid = '';
         gameConfig.players[i].personality = (personalitySelect && personalitySelect.value) || aiPersonalities[(i - 1) % aiPersonalities.length];
         gameConfig.players[i].name = (nameInput && QCNames.clean(nameInput.value, '')) || defaultNames[i] || (`AI Core ${i + 1}`);
         gameConfig.players[i].theme = 'green';
@@ -1469,18 +1565,21 @@ function startGame() {
   // Start tension music (host / local only)
   startGameMusic();
 
+  gameState.rulePopupBegin = false; gameState.meltdownBegin = false;
   showRoundReady();
 }
 
 // Round multiplier. Normal rounds use x0.8. While the Shifting Multiplier is on (every player picked 5 or lower),
-// each round uses a random x1.1 to x1.5 (never the same value twice in a row). Every player picking 95 or higher resets it to x0.8.
+// each round uses x1.2. Every player picking 95 or higher resets it to x0.8.
 const MULTIPLIER_NORMAL = 0.8;
-const MULTIPLIER_HIGH_CHOICES = [1.1, 1.2, 1.3, 1.4, 1.5];
+const MULTIPLIER_HIGH = 1.2;             // fixed: the Shifting Multiplier is always x1.2 while it is on (players no longer vote)
+const MULTIPLIER_HIGH_CHOICES = [MULTIPLIER_HIGH];
 function getMultiplier() {
   return typeof gameState.multiplier === 'number' ? gameState.multiplier : 0.8;
 }
 function rollMultiplier() {
-  const options = MULTIPLIER_HIGH_CHOICES.filter(v => v !== gameState.multiplier);
+  const others = MULTIPLIER_HIGH_CHOICES.filter(v => v !== gameState.multiplier);
+  const options = others.length ? others : MULTIPLIER_HIGH_CHOICES;   // with a single value, keep using it
   gameState.multiplier = options[Math.floor(Math.random() * options.length)];
 }
 // Plain-language description of how the target relates to the average (works for x<1, x=1 and x>1)
@@ -1497,10 +1596,11 @@ function updateMultiplierUI() {
   if (turn) turn.textContent = `This round: target = average × ${m.toFixed(1)} (${describeMultiplier(m)})`;
 }
 
-// Popup that announces the new multiplier before each round (shown to the host and every online player)
+// Popup that announces the multiplier when it changes (shown once to the host and every online player)
 let multiplierPopupShownKey = null;
 function multiplierPopupDue() {
-  return !!(gameConfig.rules && gameConfig.rules.multiplier) || gameState.multAnnounceRound === gameState.currentRound;
+  // The popup shows once, in the round where the multiplier changes (to x1.2, or back to x0.8), not before every round
+  return gameState.multAnnounceRound === gameState.currentRound;
 }
 function showMultiplierPopup() {
   const modal = document.getElementById('multiplier-popup');
@@ -1521,7 +1621,7 @@ function showMultiplierPopup() {
   if (desc) {
     desc.textContent = `Target = average × ${m.toFixed(1)}, so the target is ${describeMultiplier(m)}.` +
       (getAliveCount() <= 2 ? ' Only two players are left, so the multiplier stays at ×0.8 until the end.'
-        : (gameState.multMode === 'normal' ? ' Everyone picked 95 or higher, so the multiplier is back to normal.' : ''));
+        : (gameState.multMode === 'normal' ? ' The multiplier is back to normal.' : ''));
   }
   modal.style.display = 'flex';
   playWarningSound();
@@ -1532,22 +1632,26 @@ function hideMultiplierPopup() {
   if (modal) modal.style.display = 'none';
 }
 
+function aliveHumanPlayers() { return gameConfig.players.filter(p => p.isAlive && p.type === 'human'); }
+
 // Every round (including round 1) waits for the Begin Inputs button
 function showRoundReady() {
   if (!isOnlineClient()) {
-    if (gameConfig.rules.multiplier) rollMultiplier();
-    else gameState.multiplier = 0.8;
+    if (gameConfig.rules.multiplier) {
+      gameState.multiplier = MULTIPLIER_HIGH;                     // fixed x1.2 for as long as the rule is on
+    } else gameState.multiplier = 0.8;
   }
   updateMultiplierUI();
   const m = getMultiplier();
+  const beginLabel = roundStartLabel();
   arenaInstructions.textContent = gameConfig.rules.multiplier
-    ? `Round ${gameState.currentRound}. This round's multiplier is ×${m.toFixed(1)}, so the target is ${describeMultiplier(m)}. When everyone is ready, press Begin Inputs.`
-    : `Round ${gameState.currentRound}. When everyone is ready, press Begin Inputs.`;
-  btnArenaAction.textContent = 'Begin Inputs';
+    ? `Round ${gameState.currentRound}. This round's multiplier is ×${m.toFixed(1)}, so the target is ${describeMultiplier(m)}. When everyone is ready, press ${beginLabel}.`
+    : `Round ${gameState.currentRound}. When everyone is ready, press ${beginLabel}.`;
+  btnArenaAction.textContent = beginLabel;
   btnArenaAction.style.display = isOnlineClient() ? 'none' : 'block';
   if (multiplierPopupDue()) showMultiplierPopup();
   else hideMultiplierPopup();
-  if (isOnlineHost()) {
+  if (isOnlineHost() && !holdArenaBroadcast) {
     window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
   }
 }
@@ -1570,6 +1674,7 @@ function doAbortGame() {
       window.Network.broadcastAbort();
     }
     gameState.phase = 'setup';
+    gameState.rulePopupBegin = false; gameState.meltdownBegin = false;
     gameState.ruleNoticeQueue = [];
     hideRuleNoticeModal();
     hideMultiplierPopup();
@@ -1764,74 +1869,6 @@ function pickInventableRule(analysis) {
 function decideAdaptiveInjections(options = {}) {
   // Adaptive rules are switched off. Only the elimination rules and the changing multiplier remain.
   return { injected: [], analysis: { score: 0, reasons: [] } };
-  const eliminationCount = options.eliminationCount || 0;
-  const alreadyQueued = options.alreadyQueued || [];
-  const analysis = analyzeMetaPressure();
-  const injected = [];
-  const roundsSince =
-    gameState.currentRound - (gameState.directorLastInjectRound || 0);
-
-  const metaHot = analysis.score >= 0.42;
-  const metaCritical = analysis.score >= 0.65;
-  const afterElim = eliminationCount > 0;
-  const alive = getAliveCount();
-
-  // Final duel / winner — no inventable rules; only classic 1v1 pair may remain
-  if (alive <= 2) {
-    return { injected, analysis };
-  }
-
-  const canInject =
-    gameState.history.length >= 1 &&
-    (roundsSince >= 1 || afterElim) &&
-    (metaHot || afterElim || metaCritical);
-
-  if (!canInject) {
-    return { injected, analysis };
-  }
-
-  // Prefer inventing a new protocol when the meta is hot
-  if (metaHot || metaCritical || (afterElim && analysis.score >= 0.28)) {
-    const inventId = pickInventableRule(analysis);
-    if (inventId && !alreadyQueued.includes(inventId)) {
-      const reason = analysis.reasons[0] || 'Predictable play pattern detected.';
-      if (activateDynamicRule(inventId, reason)) {
-        injected.push(inventId);
-        gameState.directorLastInjectRound = gameState.currentRound;
-        gameState.lastDirectorReason = reason;
-      }
-    }
-  }
-
-  // Also bring in a classic unmarked rule when pressure is high (not only on elim)
-  // Skip Precision Spike (2) once the field is shrinking toward a duel
-  if ((metaCritical || (afterElim && metaHot)) && injected.length < 2) {
-    const classic = getNextUnmarkedEliminationRule();
-    if (classic && !alreadyQueued.includes(classic) && !injected.includes(classic)) {
-      gameConfig.rules[`rule${classic}`] = true;
-      injected.push(classic);
-      gameState.directorLastInjectRound = gameState.currentRound;
-      if (!gameState.lastDirectorReason) {
-        gameState.lastDirectorReason = analysis.reasons[0] || 'Escalating classic protocol.';
-      }
-    }
-  }
-
-  // If elimination added nothing classic and invent failed, still try classic once
-  if (afterElim && injected.length === 0 && alreadyQueued.length === 0) {
-    const classic = getNextUnmarkedEliminationRule();
-    if (classic) {
-      gameConfig.rules[`rule${classic}`] = true;
-      injected.push(classic);
-      gameState.directorLastInjectRound = gameState.currentRound;
-    }
-  }
-
-  if (injected.length > 0) {
-    renderActiveRulesTags();
-  }
-
-  return { injected, analysis };
 }
 
 function queueRuleNotices(ruleIds, analysis) {
@@ -1882,24 +1919,13 @@ function showRuleNotice(ruleId, options = {}) {
     }
     if (btnAckRuleNotice) btnAckRuleNotice.textContent = 'Got it';
   } else if (ruleNoticeContext) {
-    const sched = gameState.ruleReasons && gameState.ruleReasons[ruleId];
-    if (sched) {
-      ruleNoticeContext.textContent = `${sched} ${def.trigger || ''}`.trim();
-    } else if (isAdaptive) {
-      const why = (gameConfig.dynamicRules[ruleId] && gameConfig.dynamicRules[ruleId].reason)
-        || gameState.lastDirectorReason
-        || 'The Engine detected a solved meta.';
-      ruleNoticeContext.textContent = `${why} ${def.trigger || ''}`.trim();
-    } else if (getAliveCount() === 2) {
-      ruleNoticeContext.textContent = `Final duel locked. Only Same-Value DQ and Zero-One Override stay active — all other protocols are offline. ${def.trigger || ''}`;
-    } else {
-      ruleNoticeContext.textContent = `A node was eliminated — or the Adaptive Engine escalated. This protocol was not selected at start and is now active. ${def.trigger || ''}`;
-    }
+    ruleNoticeContext.textContent = '';
   }
 
+  if (ruleNoticeContext) ruleNoticeContext.style.display = ruleNoticeContext.textContent ? '' : 'none';
   ruleNoticeModal.style.display = 'flex';
   if (btnAckRuleNotice) {
-    btnAckRuleNotice.style.display = isOnlineClient() ? 'none' : 'block';
+    btnAckRuleNotice.style.display = 'block';
   }
 
   if (options.announce) {
@@ -1927,12 +1953,14 @@ function acknowledgeRuleNotice() {
     showRuleNotice(gameState.ruleNoticeQueue[0], { announce: true });
   } else {
     hideRuleNoticeModal();
+    gameState.rulePopupBegin = true;   // after a rule popup the next round shows "Meltdowns and Begin" (Settings seconds, 20 by default)
     finishMeltdownAndAdvanceRound();
   }
 
   if (isOnlineHost()) {
     window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
   }
+  queueMicrotask(() => { if (window.qcTickNow) window.qcTickNow(); });   // seconds on the new round's button right away
 }
 
 function getAliveCount() {
@@ -2129,7 +2157,7 @@ function renderArenaNodeCards() {
     
     card.innerHTML = `
       <div class="node-header">
-        <div class="node-name">${player.name}</div>
+        <div class="node-name">${escapeHTML(player.name)}</div>
       </div>
       
       <div class="node-value-badge" id="node-val-${player.id}">
@@ -2229,9 +2257,10 @@ function resetScalePlot() {
 }
 
 // Handle control button clicks in the Sidebar
-function handleArenaAction() {
-  if (isOnlineClient()) return; // Only the host advances phases online
-  playSelectSound();
+function handleArenaAction(source) {
+  if (isOnlineClient() && gameState.phase !== 'reveal' && gameState.phase !== 'meltdown_check') return;   // joined players run their own result steps (see seal.js)
+  if (gameOverTimer) return;   // match is ending: ignore the auto countdown, otherwise it re-presses forever and freezes the page
+  if (source !== 'guest') playSelectSound();   // another player's press stays silent here
   
   if (gameState.phase === 'arena' && (btnArenaAction.textContent === "Begin Inputs" || btnArenaAction.textContent.includes('Begin'))) {
     hideMultiplierPopup();
@@ -2240,7 +2269,24 @@ function handleArenaAction() {
   } else if (gameState.phase === 'reveal') {
     evaluateRound();
   } else if (gameState.phase === 'meltdown_check') {
-    prepareNextRoundOrFinish();
+    // A joined player pressed it (source 'guest'): the step runs here, but the HOST's own picker does not open by itself.
+    // The host keeps its own Begin button, and its seconds continue from the clock that was just pressed.
+    const remote = source === 'guest' && isOnlineHost();
+    if (remote && window.qcBeginLeft) window.qcCarryLeft = window.qcBeginLeft();
+    if (remote) window.qcQuiet = performance.now() + 600;   // the host did not press anything: no 3D jolt on its screen for this round change
+    holdArenaBroadcast = true;
+    try { prepareNextRoundOrFinish(); } finally { holdArenaBroadcast = false; }
+    // "Meltdowns and Begin": when the next round is ready (no rule notice, game not over, no multiplier popup to read), start its inputs right away
+    if (gameState.phase === 'arena' && !multiplierPopupDue() && !remote) {
+      hideMultiplierPopup();
+      gameState.phase = 'input';
+      gatherNextInput();   // sends the state
+    } else {
+      if (gameState.phase === 'arena' && !multiplierPopupDue()) hideMultiplierPopup();
+      if (isOnlineHost()) window.Network.broadcastState({ gameConfig, gameState, peerToPlayerMap });
+    }
+    // Show the seconds on the button right now (up to 0.25 s without them used to look like a refresh on the host's screen)
+    queueMicrotask(() => { if (window.qcTickNow) window.qcTickNow(); });
   }
 }
 
@@ -2248,9 +2294,12 @@ function handleArenaAction() {
 function gatherNextInput() {
   if (isOnlineHost()) {
     // Multiplayer Simultaneous Turn
+    // The round button (Meltdowns and Begin) is gone while inputs are open. Only Execute Evaluation (1 s) comes back once everyone has locked.
+    btnArenaAction.style.display = 'none';
     const hostPlayer = gameConfig.players.find(p => p.id === myPlayerId);
     
     if (hostPlayer && hostPlayer.isAlive && hostPlayer.lastChoice === null) {
+      if (window.qcMarkBegan) window.qcMarkBegan(hostPlayer.id, true);   // the host's own 3 minutes start now
       openTurnInputFor(hostPlayer.name);
     } else {
       arenaInstructions.textContent = "Waiting for network nodes to lock inputs...";
@@ -2279,20 +2328,27 @@ function gatherNextInput() {
   }
 }
 
-function checkAllInputsReceived() {
+function checkAllInputsReceived(timedOut) {
   if (isOnlineClient()) return; // Only host evaluates
   
   const allHumansInputted = gameConfig.players.every(p => 
     !p.isAlive || p.type !== 'human' || p.lastChoice !== null
   );
   
-  if (allHumansInputted) {
+  if (allHumansInputted || timedOut) {
     computeAIChoices();
     gameState.phase = 'reveal';
     switchScreen('arena');
     arenaInstructions.textContent = "All Node values locked. Ready to execute dynamic calculation scale.";
     btnArenaAction.textContent = "Execute Evaluation";
     btnArenaAction.style.display = 'block';
+    // Jump (instantly, no visible scrolling) to the Execute Evaluation button right as the last input
+    // is locked, so it is already in view when the player gets back to the arena. No layout change.
+    const jumpToExecute = () => {
+      try { btnArenaAction.scrollIntoView({ behavior: 'instant', block: 'nearest' }); } catch (_) {}
+    };
+    jumpToExecute();
+    requestAnimationFrame(jumpToExecute); // re-apply once layout has settled, still before the next paint
     
     // Update player cards status to "LOCKED"
     gameConfig.players.forEach(p => {
@@ -2314,6 +2370,7 @@ function checkAllInputsReceived() {
 // Handle locking human input
 function handleLockInput() {
   const choice = parseInt(nodeInputSlider.value, 10);
+  if (isDuelInput() && DUEL_VALUES.indexOf(choice) === -1) return;   // final duel: only 0, 1 or 100
   playSelectSound();
   unlockAudio();
   
@@ -2326,6 +2383,10 @@ function handleLockInput() {
     lastSyncedPhase = 'input-wait';
     switchScreen('arena');
     arenaInstructions.textContent = "Input locked. Waiting for other nodes...";
+    // Same as local play: the page is already at the bottom (one instant jump, nothing scrolls later on)
+    const jumpDown = () => { try { (btnArenaAction.closest('.arena-controls-card') || btnArenaAction).scrollIntoView({ behavior: 'instant', block: 'nearest' }); } catch (_) {} };
+    jumpDown();
+    requestAnimationFrame(jumpDown);
     const badge = document.getElementById(`node-val-${myPlayerId}`);
     if (badge) {
       badge.textContent = 'LOCKED';
@@ -2569,7 +2630,7 @@ function computeAIChoices() {
       return dc < db ? 1 : 0;
     };
     const ev = []; let best = -1;
-    for (let c = 0; c <= 100; c++) {
+    for (const c of DUEL_VALUES) {
       let e = 0;
       for (let b = 0; b <= 100; b++) if (w[b]) e += w[b] * pay(c, b);
       e /= tot; ev[c] = e; if (e > best) best = e;
@@ -2580,11 +2641,11 @@ function computeAIChoices() {
     // A small pull towards lower numbers breaks exact ties, because a lower number is the safer one in the duel.
     const T = level.sims >= 200 ? 0.02 : 0.045;
     let bestScore = -Infinity; const score = [];
-    for (let c = 0; c <= 100; c++) { score[c] = ev[c] - 0.004 * c; if (score[c] > bestScore) bestScore = score[c]; }
+    for (const c of DUEL_VALUES) { score[c] = ev[c] - 0.004 * c; if (score[c] > bestScore) bestScore = score[c]; }
     let wsum = 0; const cw = [];
-    for (let c = 0; c <= 100; c++) { cw[c] = Math.exp((score[c] - bestScore) / T); wsum += cw[c]; }
+    for (const c of DUEL_VALUES) { cw[c] = Math.exp((score[c] - bestScore) / T); wsum += cw[c]; }
     let r = Math.random() * wsum;
-    for (let c = 0; c <= 100; c++) { r -= cw[c]; if (r <= 0) return c; }
+    for (const c of DUEL_VALUES) { r -= cw[c]; if (r <= 0) return c; }
     return 0;
   }
 
@@ -2661,6 +2722,7 @@ function computeAIChoices() {
     }
     taken.add(choice);
     p.lastChoice = Math.max(0, Math.min(100, choice));
+    if (n === 2) p.lastChoice = snapDuel(p.lastChoice);   // final duel: bots also only pick 0, 1 or 100
     decided[p.id] = p.lastChoice;
   });
 }
@@ -2677,16 +2739,22 @@ function evaluateRound() {
 
   // 1. Check for Duplicate choices (Disqualification protocol Rule 1)
   // Triggers only when 4 or fewer active nodes remain in the arena
+  // No input before the timer ran out: disqualified for this round
+  const entered = activePlayers.filter(p => p.lastChoice !== null);
+  activePlayers.filter(p => p.lastChoice === null).forEach(p => {
+    p.isDisqualified = true;
+    disqualifiedIds.push(p.id);
+  });
   const rule1Active = gameConfig.rules.rule1;
 
   if (rule1Active) {
     const choiceCounts = {};
-    activePlayers.forEach(p => {
+    entered.forEach(p => {
       const val = p.lastChoice;
       choiceCounts[val] = (choiceCounts[val] || 0) + 1;
     });
 
-    activePlayers.forEach(p => {
+    entered.forEach(p => {
       const val = p.lastChoice;
       if (choiceCounts[val] > 1) {
         disqualifiedIds.push(p.id);
@@ -2697,7 +2765,7 @@ function evaluateRound() {
       }
     });
   } else {
-    activePlayers.forEach(p => {
+    entered.forEach(p => {
       p.isDisqualified = false;
       validChoices.push({ id: p.id, choice: p.lastChoice });
     });
@@ -2830,7 +2898,7 @@ function evaluateRound() {
         if (diff <= 1.5) {
           p.nearMiss = true;
           p.nearMissDiff = diff;
-          if (p.type === 'human') {
+          if (p.type === 'human' && !isSameNameOtherSeat(p)) {
             updateProfileStats(p.name, { nearMisses: (getProfile(p.name).nearMisses || 0) + 1 });
           }
         }
@@ -2924,7 +2992,7 @@ function evaluateRound() {
   
   // Transition Phase to meltdown checks
   gameState.phase = 'meltdown_check';
-  btnArenaAction.textContent = "Process Core Meltdowns";
+  btnArenaAction.textContent = "Meltdowns and Begin"
   showRoundExplainer(roundRecord);
   btnArenaAction.style.display = 'block';
   
@@ -2943,9 +3011,10 @@ function plotScaleResults(validChoices, target, disqualifiedIds) {
     
     const plot = document.createElement('div');
     plot.className = `scale-plot-node`;
+    if (p.lastChoice === null) return;
     plot.style.left = `${p.lastChoice}%`;
     
-    let labelText = `${p.name}: ${p.lastChoice}`;
+    let labelText = `${escapeHTML(p.name)}: ${p.lastChoice}`;
     if (p.isDisqualified) {
       labelText += ' (DQ)';
       plot.style.opacity = '0.4';
@@ -2988,7 +3057,12 @@ function revealPlayerChoicesStaggered(winnerIds, target) {
 
 function scrambleRevealBadge(p, winnerIds, target) {
   const badge = document.getElementById(`node-val-${p.id}`);
-  if (!badge || p.lastChoice === null || p.lastChoice === undefined) return;
+  if (!badge) return;
+  if (p.lastChoice === null || p.lastChoice === undefined) {
+    badge.textContent = 'NO INPUT';
+    badge.className = 'node-value-badge disqualified';
+    return;
+  }
 
   const finalText = p.isDisqualified ? `DQ (${p.lastChoice})` : p.lastChoice.toString();
   const finalClass = p.isDisqualified
@@ -3017,8 +3091,11 @@ function scrambleRevealBadge(p, winnerIds, target) {
 }
 
 // Meltdown verification phase (deactivating players who hit -10)
+let gameOverTimer = null;   // set while the match is about to end, so the ending (music, stats) can only happen once
 function prepareNextRoundOrFinish() {
-  if (gameState.phase !== 'meltdown_check') return;
+  if (gameState.phase !== 'meltdown_check' || gameOverTimer) return;
+  hideRoundExplainer();   // the result popup must never stay over the next round's buttons (whoever pressed Meltdowns and Begin)
+  gameState.rulePopupBegin = false; gameState.meltdownBegin = false;   // set again only if a rule popup is acknowledged before the next round
   let meltdownsHappened = false;
   let meltdownCount = 0;
 
@@ -3033,6 +3110,8 @@ function prepareNextRoundOrFinish() {
       updatePlayerLiquidUI(p.id);
     }
   });
+
+  gameState.meltdownBegin = meltdownsHappened;   // a real meltdown: the next round starts with "Begin Inputs" (5 s)
 
   if (meltdownsHappened) {
     playMeltdownSound();
@@ -3050,21 +3129,21 @@ function prepareNextRoundOrFinish() {
 
   }
 
-  // Did every player pick 5 or lower in a round before round 8?
+  // Did every player pick 5 or lower in a round? (any round of the match)
   const roundPlayers = gameConfig.players.filter(p => p.lastChoice !== null);
   const everyoneLow = roundPlayers.length > 0 && roundPlayers.every(p => p.lastChoice <= 5);
-  if (!gameState.collapse && gameState.currentRound <= 7 && everyoneLow) {
+  if (!gameState.collapse && everyoneLow) {
     gameState.collapse = true;
   }
 
   // Shifting Multiplier switching (repeats the whole match):
-  // every player picked 5 or lower  -> x1.1 to x1.5 each round
+  // every player picked 5 or lower  -> x1.2
   // every player picked 95 or higher -> back to x0.8
   const everyoneHigh = roundPlayers.length > 0 && roundPlayers.every(p => p.lastChoice >= 95);
   const duelNow = getAliveCount() <= 2;   // the multiplier never shifts in the final duel
   if (everyoneLow && !duelNow && gameState.multMode !== 'high') {
     gameState.multMode = 'high';
-    gameState.multAnnounceRound = 0;
+    gameState.multAnnounceRound = gameState.currentRound + 1;   // announce x1.2 once, in the next round
   } else if (everyoneHigh && !duelNow && gameState.multMode !== 'normal') {
     gameState.multMode = 'normal';
     gameConfig.rules.multiplier = false;
@@ -3088,7 +3167,7 @@ function prepareNextRoundOrFinish() {
 function applyRuleSchedule(nextRound) {
   const N = gameConfig.nodeCount;      // players at the start of the match
   const A = getAliveCount();           // players still alive
-  const T = !!gameState.collapse;      // everyone picked 5 or lower in a round before round 8
+  const T = !!gameState.collapse;      // everyone picked 5 or lower in some round
   const r = gameConfig.rules;
   gameState.ruleReasons = gameState.ruleReasons || {};
   const added = [];
@@ -3112,13 +3191,14 @@ function applyRuleSchedule(nextRound) {
   // Shifting Multiplier follows the mode set by the last round's picks (can switch on and off all match).
   // Final duel (2 players left): the multiplier is locked at x0.8 for the rest of the match.
   if (A <= 2) {
-    const wasShifting = !!r.multiplier || gameState.multMode === 'high';
+    const wasShifting = !!r.multiplier || gameState.multMode === 'high';   // (no popup when it drops back to x0.8 in the duel)
     r.multiplier = false;
     gameState.multMode = 'normal';
     gameState.multiplier = MULTIPLIER_NORMAL;
-    if (wasShifting) gameState.multAnnounceRound = nextRound;   // tell the players it is back to x0.8
+    // final duel: back to x0.8 silently, no popup
+    if (wasShifting && gameState.multAnnounceRound === nextRound) gameState.multAnnounceRound = 0;
   } else if (gameState.multMode === 'high') {
-    add('multiplier', 'multiplier', 'Every player picked 5 or lower, so the multiplier jumps to ×1.1–×1.5.');
+    add('multiplier', 'multiplier', 'Every player picked 5 or lower, so the multiplier is now ×1.2.');
   }
 
   // Elimination rules
@@ -3152,7 +3232,10 @@ function finishMeltdownAndAdvanceRound() {
 
   if (survivors.length <= 1) {
     // Game is Over!
-    setTimeout(() => {
+    btnArenaAction.style.display = 'none';
+    if (gameOverTimer) return;   // the auto timer / extra taps must not schedule the ending again
+    gameOverTimer = setTimeout(() => {
+      gameOverTimer = null;
       declareGameOver(survivors);
     }, 1200);
   } else {
@@ -3262,7 +3345,7 @@ function renderLogs() {
 
       choicesHtml += `
         <div class="log-choice-row">
-          <span class="log-choice-name">${p.name}</span>
+          <span class="log-choice-name">${escapeHTML(p.name)}</span>
           <span class="log-choice-val ${valClass}">${valText} [${penalty >= 0 ? `+${penalty}` : penalty}]</span>
         </div>
       `;
@@ -3402,7 +3485,7 @@ function renderArchivesList() {
   
   const profileNames = Object.keys(profiles);
   if (profileNames.length === 0) {
-    listContainer.innerHTML = `<div style="text-align: center; color: var(--text-secondary); font-style: italic; font-size: 0.85rem; padding: 1rem 0;">No active logs in local mainframe database.</div>`;
+    listContainer.innerHTML = `<div style="text-align: center; color: var(--text-secondary); font-style: italic; font-size: 0.85rem; padding: 1rem 0;">No matches yet. Play one to see your stats here.</div>`;
     return;
   }
   
@@ -3418,7 +3501,7 @@ function renderArchivesList() {
     row.className = 'archive-row';
     row.innerHTML = `
       <div class="archive-row-header">
-        <span class="archive-name">${name}</span>
+        <span class="archive-name">${name.replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';')}</span>
         <span class="archive-theme-badge theme-${p.selectedTheme || 'green'}">${(p.selectedTheme || 'green').toUpperCase()} CORE</span>
       </div>
       <div class="archive-stats">
@@ -3479,6 +3562,7 @@ function handleGameOverStats(winner) {
   gameConfig.players.forEach(p => {
     if (p.type === 'human') {
       if (isClient && p.name !== myName) return;
+      if (isSameNameOtherSeat(p)) return;   // a different player with my name: never count their result on my profile
       
       const currentProfile = getProfile(p.name);
       const statsUpdate = {};
@@ -3530,9 +3614,10 @@ function setupVictoryRematchUI(winner) {
   const timerTextEl = document.querySelector('.rematch-timer-text');
   if (timerTextEl) {
     if (isOnlineClient()) {
+      // Only the host starts or ends a rematch
       btnNow.style.display = 'none';
       btnCancel.style.display = 'none';
-      timerTextEl.innerHTML = `Host rematch countdown: <span id="rematch-timer-val" class="rematch-timer-val">${timeLeft}</span>s`;
+      timerTextEl.innerHTML = `Rematch starting in <span id="rematch-timer-val" class="rematch-timer-val">${timeLeft}</span>s (host controls it)`;
     } else {
       btnNow.style.display = 'block';
       btnCancel.style.display = 'block';
@@ -3619,10 +3704,11 @@ function triggerRematch() {
   startGameMusic();
   markExplainerMatch();
 
+  gameState.rulePopupBegin = false; gameState.meltdownBegin = false;
   showRoundReady();
 }
 
-// ---- Round explainer popup: first match only, first 3 rounds ----
+// ---- Round explainer popup: first match only, round 1 only ----
 function markExplainerMatch() {
   let n = 0;
   try {
@@ -3642,8 +3728,11 @@ function joinNames(list) {
   return list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1];
 }
 
+// Result card: shown once ever on this device, in round 1 of the first match. Never again after that.
 function showRoundExplainer(rec) {
-  if (!explainerMatch || !rec || rec.round > 3) return;
+  if (!rec) return;
+  const fullGuide = explainerMatch && rec.round === 1;
+  if (!fullGuide) return;
   const modal = document.getElementById('round-explainer-modal');
   if (!modal) return;
   setTimeout(() => {
@@ -3654,9 +3743,14 @@ function showRoundExplainer(rec) {
     const mult = rec.multiplier || 0.8;
     document.getElementById('ex-mult').textContent = mult.toFixed(1);
     document.getElementById('ex-pct').textContent = Math.round(mult * 100) + '%';
+    const cornerNote = document.getElementById('ex-corner-note');
+    if (cornerNote) cornerNote.style.display = (rec.round === 1) ? '' : 'none';
+    const firstGameNote = document.getElementById('ex-first-game-note');
+    if (firstGameNote) firstGameNote.style.display = 'none';
 
     const line = document.getElementById('ex-winner-line');
     line.textContent = '';
+    line.style.display = fullGuide ? '' : 'none';   // who won is only explained in the very first match
     const add = (text, strong) => {
       if (strong) {
         const b = document.createElement('strong');
@@ -3699,25 +3793,16 @@ function setupExplainer() {
 
 // Welcome screen: ask for the player's name, then show the how-to-play popup
 function setupNameGate() {
+  // No name screen any more: players go straight to the menu.
+  // Name order: CrazyGames username (when the CrazyGames SDK is present and the player is logged in) -> the name saved on this device -> a guest name.
   const gate = document.getElementById('name-gate');
-  const input = document.getElementById('player-name-input');
-  const btn = document.getElementById('btn-name-continue');
-  const err = document.getElementById('name-gate-error');
-  if (!gate || !input || !btn) return;
+  if (gate) gate.style.display = 'none';
+  window.qcNameLocked = false;   // true while the name comes from a CrazyGames account
 
-  let saved = '';
-  try { saved = localStorage.getItem('quantum_core_player_name') || ''; } catch (e) {}
-  input.value = saved;
-
-  const submit = () => {
-    const n = input.value.trim().slice(0, 20);
-    if (!n) { err.textContent = 'Please enter your name to continue.'; input.focus(); return; }
-    if (/^AI\s*\d+$/i.test(n)) { err.textContent = 'That name is reserved for computer players.'; input.focus(); return; }
-    if (QCNames.isBlocked(n)) { err.textContent = 'Please choose a different name.'; input.focus(); return; }
-    err.textContent = '';
+  const apply = (n, remember) => {
     playerName = n;
     try {
-      localStorage.setItem('quantum_core_player_name', n);
+      if (remember) localStorage.setItem('quantum_core_player_name', n);
       localStorage.setItem('quantum_core_active_profile', n);
     } catch (e) {}
     ['host-player-name', 'join-player-name'].forEach(id => {
@@ -3729,21 +3814,66 @@ function setupNameGate() {
     const row0 = document.getElementById('node-name-0');
     const type0 = document.getElementById('node-type-0');
     if (row0 && type0 && type0.value === 'human') { row0.value = n; updateNodeRowProfileDetails(0); }
-    gate.style.display = 'none';
-    playSelectSound();
+    const field = document.getElementById('set-name');
+    if (field) field.value = n;
+  };
+
+  // Used by the Settings screen. Returns '' when the name was accepted, otherwise the message to show.
+  window.qcSetName = (raw) => {
+    if (window.qcNameLocked) return 'Your name comes from your CrazyGames account.';
+    const n = String(raw || '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 20);
+    if (!n) return 'Please enter a name.';
+    if (/^AI\s*\d+$/i.test(n)) return 'That name is reserved for computer players.';
+    if (QCNames.isBlocked(n)) return 'Please choose a different name.';
+    apply(n, true);
+    return '';
+  };
+
+  setTimeout(() => {   // after the menu has been built
+    let saved = '';
+    try { saved = localStorage.getItem('quantum_core_player_name') || ''; } catch (e) {}
+    if (saved && (QCNames.isBlocked(saved) || /^AI\s*\d+$/i.test(saved))) saved = '';
+    let n = saved;
+    if (!n) {
+      n = 'Player ' + (1000 + Math.floor(Math.random() * 9000));   // guest name, can be changed in Settings
+      try { localStorage.setItem('quantum_core_player_name', n); } catch (e) {}
+    }
+    apply(n, false);
+
+    // CrazyGames: use the account name when the SDK is on the page and the player is logged in
+    const cg = window.CrazyGames && window.CrazyGames.SDK;
+    if (cg && typeof cg.init === 'function') {
+      // Start the SDK first: reading cg.user before that throws. crazygames.js reuses the same start.
+      window.qcSdkInit = window.qcSdkInit || Promise.resolve().then(() => cg.init());
+      window.qcSdkInit
+        .then(() => (cg.environment === 'disabled' ? null : cg.user.getUser()))
+        .then((u) => {
+          const cgName = u && u.username ? QCNames.clean(u.username, '') : '';
+          if (cgName) { window.qcNameLocked = true; apply(cgName, false); }
+        })
+        .catch(() => {});
+    }
+
     let seenRules = false;
     try { seenRules = localStorage.getItem('quantum_core_rules_seen') === '1'; } catch (e) {}
     if (!seenRules && protocolsModal) {
       protocolsModal.style.display = 'flex';
       try { localStorage.setItem('quantum_core_rules_seen', '1'); } catch (e) {}
     }
-  };
-
-  btn.addEventListener('click', submit);
-  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
-  gate.style.display = 'flex';
-  setTimeout(() => input.focus(), 60);
+  }, 0);
 }
 
 // Launch application on DOM Load
 document.addEventListener('DOMContentLoaded', initApp);
+
+// Keep the Average / Target readout above the input button identical to the one in the top right corner
+(function () {
+  const pairs = [['lcd-average', 'lcd-mirror-average'], ['lcd-target', 'lcd-mirror-target'], ['lcd-target-label', 'lcd-mirror-label']];
+  pairs.forEach(([fromId, toId]) => {
+    const from = document.getElementById(fromId), to = document.getElementById(toId);
+    if (!from || !to) return;
+    const copy = () => { to.textContent = from.textContent; };
+    copy();
+    new MutationObserver(copy).observe(from, { childList: true, characterData: true, subtree: true });
+  });
+})();

@@ -365,9 +365,18 @@
       if (b) b.addEventListener('click', () => { leaveQueue(); show('online-queue-section', false); setActive('btn-mode-friends'); });
     });
     if (online && !ONLINE_QUEUE_ENABLED) {
-      online.style.display = 'none';
+      // Matchmaking is off: the button only shows a short notice. No search, no coins, mode stays as it is.
+      online.textContent = 'Play Online (Coming Soon)';
       const hint = document.querySelector('.mode-hint');
-      if (hint) hint.textContent = 'Friends: share a room code and play together.';
+      const normal = 'Friends: share a room code and play together.';
+      if (hint) { hint.textContent = normal; hint.setAttribute('aria-live', 'polite'); }
+      online.addEventListener('click', () => {
+        if (typeof playSelectSound === 'function') playSelectSound();
+        if (hint) hint.textContent = 'Online matchmaking is coming soon. For now, try Play with Friends or Local Play.';
+      });
+      [local, friends, host, join].forEach((b) => {
+        if (b) b.addEventListener('click', () => { if (hint) hint.textContent = normal; });
+      });
     }
     if (online && ONLINE_QUEUE_ENABLED) online.addEventListener('click', () => {
       if (typeof playSelectSound === 'function') playSelectSound();

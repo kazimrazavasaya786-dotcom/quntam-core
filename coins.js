@@ -10,13 +10,16 @@
   // Ranked (Play Online) economy: everyone pays 25 when the match starts, only the winner gets paid back.
   // Net result: 3 players +25 / -25, 4 players +50 / -25, 5 players +75 / -25. No other coins move in online matches.
   const RANKED = { fee: 25, prize: { 3: 50, 4: 75, 5: 100 } };
-  const EARN = { roundWin: 3, finish: 5, matchWin: 20, streakStep: 5, streakCap: 25 };
+  // Permanent shop mission: +20 coins the first time you ever finish a match with each new friend (no limit on how many friends)
+  const FRIEND_REWARD = 20;
+  // Name Change Card: the only way to change your display name
+  const NAME_CARD_PRICE = 1000;
+  const EARN = { roundWin: 1, finish: 5, matchWin: 20, streakStep: 5, streakCap: 25 };
 
   // Anti-farming rules for local and friends matches (Play Online is not affected)
   const FARM = {
     dailyCap: 100,                                  // most coins one name can earn per day outside Play Online
     botPay: { easy: 0.25, medium: 0.5, hard: 1 },   // share of rewards when bots are in the match
-    minRounds: 3,                                   // match must last this many rounds to pay finish/win rewards
     repeatPay: [1, 0.5, 0.25, 0]                    // same group again today: 1st, 2nd, 3rd, 4th+ match
   };
 
@@ -25,7 +28,9 @@
     { id: 'halo', label: 'Halos' },
     { id: 'burst', label: 'Bursts' },
     { id: 'core', label: 'Reactor' },
-    { id: 'title', label: 'Titles' }
+    { id: 'title', label: 'Titles' },
+    { id: 'friend', label: 'Play with a new friend' },
+    { id: 'name', label: 'Name Card' }
   ];
 
   const ITEMS = {
@@ -63,9 +68,10 @@
     ]
   };
 
-  const EARN_TEXT = '+3 per round won, +5 for finishing a match, +20 for winning it plus +5 per win already in your streak (bonus capped at +25). ' +
+  const EARN_TEXT = '+1 per round won, +5 for finishing a match, +20 for winning it plus +5 per win already in your streak (bonus capped at +25). ' +
     'Limits: up to ' + FARM.dailyCap + ' coins per day from local and friends matches. Bots pay 25% (Easy), 50% (Medium) or 100% (Hard). ' +
-    'Finish and win rewards need at least ' + FARM.minRounds + ' rounds. Playing the same group again on the same day pays 50%, then 25%, then nothing. ' +
+    'Each day, matches pay 100%, 50%, 25%, then nothing. Only a new player in a friend room restarts this. ' +
+    'Permanent mission: +' + FRIEND_REWARD + ' coins for a new friend you finish a friend-room match with (up to 3 a day, the same friend never pays twice). ' +
     'Only your own profile earns.' + (typeof ONLINE_QUEUE_ENABLED !== 'undefined' && ONLINE_QUEUE_ENABLED ? ' Play Online has no daily limit.' : '');
 
   /* ---------------- Wallet storage ---------------- */
@@ -83,7 +89,13 @@
       eq: { halo: 'spin', burst: 'sparks', core: 'cyan', title: '' }
     };
   }
-  function peek(name) { return wallet.p[name] || null; }
+  // One wallet per browser: whatever name is in use maps to it, so renaming keeps coins, items and limits
+  function keyOf(name) {
+    if (name !== activeName()) return name;
+    if (!wallet.p._me && wallet.p[name]) { wallet.p._me = wallet.p[name]; delete wallet.p[name]; save(); }
+    return '_me';
+  }
+  function peek(name) { return wallet.p[keyOf(name)] || null; }
 
   /* ---------------- Server wallet (server.js / Supabase) ---------------- */
   // Only active when server.js has a Supabase URL and key; otherwise everything stays offline.
@@ -107,12 +119,14 @@
     if (s) queue(() => s.wallet(activeName()).then((w) => applyServer(w)));
   }
   function acct(name) {
-    if (!wallet.p[name]) wallet.p[name] = blank();
-    const a = wallet.p[name], b = blank();
+    const key = keyOf(name);
+    if (!wallet.p[key]) wallet.p[key] = blank();
+    const a = wallet.p[key], b = blank();
     a.owned = Object.assign({}, b.owned, a.owned);
     a.eq = Object.assign({}, b.eq, a.eq);
     if (typeof a.coins !== 'number') a.coins = 0;
     if (typeof a.earned !== 'number') a.earned = 0;
+    if (!a.friends || typeof a.friends !== 'object') a.friends = {};
     return a;
   }
 
@@ -134,7 +148,8 @@
     if (gameConfig.ranked) return [];   // Play Online: only the entry fee and winner payout, no extra earnings
     // Only your own profile earns: no extra coins for adding more human seats on one device
     const me = activeName();
-    return gameConfig.players.filter((p) => p.type === 'human' && p.name === me);
+    // The seat must be this player's own seat (matched by seat id, not just by name), so another player using the same name earns nothing here
+    return gameConfig.players.filter((p) => p.type === 'human' && p.name === me && (typeof myPlayerId === 'undefined' || myPlayerId === null || p.id === myPlayerId));
   }
 
   /* ---------------- Anti-farming ---------------- */
@@ -149,9 +164,15 @@
     if (!a.day.groups) a.day.groups = {};
     return a.day;
   }
-  function groupKey(name) {
-    return gameConfig.players.filter((p) => p.name !== name)
-      .map((p) => (p.type === 'human' ? 'h:' + p.name : 'bot')).sort().join('|');
+  // Only real players make a group: bots, difficulty and player count never restart the 3 paid matches.
+  // A match with nobody new (same players, or fewer) continues the group that already holds them.
+  function groupOf(name) {
+    const day = dayRec(acct(name));
+    if (!day.played) day.played = [];
+    const now = mode() === 'local' ? [] : gameConfig.players.filter((p) => p.type === 'human' && !isMySeat(p))
+      .map(idOf);
+    const known = day.played.filter((g) => now.every((n) => g.who.includes(n))).sort((x, y) => y.n - x.n)[0];
+    return known || { who: now, n: 0 };
   }
   // Pay rate for this match, worked out once when the first reward comes in
   let matchRate = {};
@@ -162,14 +183,15 @@
       const lvl = mode() !== 'local' ? 'hard' : (gameConfig.aiLevel || 'medium');   // online rooms always use hard bots
       r *= FARM.botPay[lvl] !== undefined ? FARM.botPay[lvl] : 0.5;
     }
-    const seen = dayRec(acct(name)).groups[groupKey(name)] || 0;
+    const seen = groupOf(name).n;
     r *= FARM.repeatPay[Math.min(seen, FARM.repeatPay.length - 1)];
     matchRate[name] = r;
     return r;
   }
   function countMatch(name) {
-    const day = dayRec(acct(name)), k = groupKey(name);
-    day.groups[k] = (day.groups[k] || 0) + 1;
+    const g = groupOf(name), day = dayRec(acct(name));
+    if (!day.played.includes(g)) day.played.push(g);
+    g.n++;
     save();
   }
   const capNoticeShown = {};
@@ -198,7 +220,7 @@
   const MISSIONS = [
     { text: 'Win 1 round', reward: 5, goal: 1, on: 'roundWin', check: () => true },
     { text: 'Win 3 rounds', reward: 8, goal: 3, on: 'roundWin', check: () => true },
-    { text: 'Finish a match (3+ rounds)', reward: 10, goal: 1, on: 'matchEnd', check: () => true },
+    { text: 'Finish a match', reward: 10, goal: 1, on: 'matchEnd', check: () => true },
     { text: 'Win a round with a pick under 20', reward: 10, goal: 1, on: 'roundWin', check: (c) => c.pick < 20 },
     { text: 'Win 10 rounds', reward: 12, goal: 10, on: 'roundWin', check: () => true },
     { text: 'Win a match', reward: 20, goal: 1, on: 'matchEnd', check: (c) => c.won },
@@ -260,6 +282,56 @@
         '<div class="mc-reward"><i class="coin-ico"></i><b>+' + m.reward + '</b><small>reward</small></div>' +
       '</div>' +
       '<div class="mc-road">' + road + '</div>';
+  }
+
+  /* ---------------- Permanent mission: play with a new friend ---------------- */
+  // Every different friend (another human in a local or friends match) pays FRIEND_REWARD coins once, forever.
+  // Never paid in Play Online (ranked) matches, and the same friend never pays twice. Not limited by the daily cap.
+  function friendKey(n) { return String(n || '').trim().toLowerCase(); }
+  // Friends are recognised by the private id each browser sends when it joins a room, not by name: changing a name never makes
+  // the same person look like a new friend, and two different people may share a name. Records saved by name before still count.
+  function cleanUid(u) { return typeof QCId !== 'undefined' ? QCId.clean(u) : ''; }
+  function myUid() { return typeof QCId !== 'undefined' ? QCId.get() : ''; }
+  function isMySeat(p) {
+    const u = cleanUid(p.uid);
+    if (u && u === myUid()) return true;
+    return typeof myPlayerId !== 'undefined' && myPlayerId !== null && p.id === myPlayerId;
+  }
+  function idOf(p) { const u = cleanUid(p.uid); return u ? 'id:' + u : friendKey(p.name); }
+  function friendMission(name) {
+    if (typeof gameConfig === 'undefined' || !gameConfig.players || gameConfig.ranked || mode() === 'local') return;
+    const a = acct(name), fresh = [];
+    gameConfig.players.forEach((p) => {
+      if (p.type !== 'human' || isMySeat(p)) return;
+      const k = idOf(p), legacy = friendKey(p.name);
+      if (!k || a.friends[k] || (k !== legacy && a.friends[legacy]) || fresh.some((f) => f.k === k)) return;
+      if (!cleanUid(p.uid) && legacy === friendKey(name)) return;   // no id (older version) and the same name as mine: not counted
+      fresh.push({ k, label: p.name });
+    });
+    const day = dayRec(a);
+    fresh.splice(Math.max(0, 3 - (day.fb || 0)));
+    day.fb = (day.fb || 0) + fresh.length;
+    fresh.forEach((f, i) => {
+      a.friends[f.k] = { name: f.label, t: Date.now() };
+      a.coins += FRIEND_REWARD; a.earned += FRIEND_REWARD;
+      save();
+      matchEarn[name] = (matchEarn[name] || 0) + FRIEND_REWARD;
+      const srv = S();
+      if (srv && name === activeName()) queue(() => srv.earn(FRIEND_REWARD).then((w) => applyServer(w, name)));
+      if (name === activeName()) updateChip(true);
+      setTimeout(() => { popup(null, 'coin-chip', '+' + FRIEND_REWARD, 'New friend: ' + f.label); ching(); }, 900 + i * 1200);
+    });
+  }
+  function friendMissionHTML(name) {
+    const a = peek(name), list = a && a.friends ? Object.keys(a.friends) : [], n = list.length;
+    const names = list.slice(-5).map((k) => a.friends[k].name || k).reverse().join(', ');
+    return '<div class="shop-mission-ico">&#128101;</div>' +
+      '<div class="shop-mission-main">' +
+        '<div class="shop-mission-title">Mission: Play with a new friend</div>' +
+        '<div class="shop-mission-sub">Finish a match with a friend you have never played with. Friend rooms only, up to 3 new friends a day. The same friend never pays again. Play Online does not count.</div>' +
+        '<div class="shop-mission-sub"><b>' + n + '</b> friend' + (n === 1 ? '' : 's') + ' so far (+' + (n * FRIEND_REWARD) + ' coins)' + (names ? ' &middot; ' + names.replace(/</g, '&lt;') : '') + '</div>' +
+      '</div>' +
+      '<div class="mc-reward"><i class="coin-ico"></i><b>+' + FRIEND_REWARD + '</b><small>3 a day max</small></div>';
   }
 
   /* ---------------- Hooks into existing profile / theme code ---------------- */
@@ -437,14 +509,25 @@
     const name = activeName(), a = peek(name), coins = a ? a.coins : 0;
     shop.querySelector('#shop-balance').textContent = coins;
     shopProfile.value = name;
-    shopProfile.disabled = mode() !== 'local';
+    shopProfile.disabled = true;   // the shop always uses your own wallet
 
-    const names = new Set(Object.keys(wallet.p));
+    const names = new Set(Object.keys(wallet.p).filter((n) => n !== '_me'));
     try { Object.keys(JSON.parse(localStorage.getItem('quantum_core_profiles') || '{}')).forEach((n) => names.add(n)); } catch (e) {}
     shop.querySelector('#shop-profiles').innerHTML = Array.from(names).map((n) => '<option value="' + n.replace(/"/g, '&quot;') + '">').join('');
 
     shopTabs.innerHTML = CATS.map((c) =>
       '<button type="button" class="btn ' + (c.id === tab ? '' : 'btn-secondary') + ' shop-tab" data-tab="' + c.id + '">' + c.label + '</button>').join('');
+
+    shopGrid.classList.toggle('shop-grid-single', tab === 'friend' || tab === 'name');
+    if (tab === 'name') {
+      shopGrid.innerHTML = '<div class="shop-mission">' + nameCardHTML(name, coins) + '</div>';
+      return;
+    }
+    if (tab === 'friend') {
+      // The "Play with a new friend" mission card lives only in its own section
+      shopGrid.innerHTML = '<div class="shop-mission">' + friendMissionHTML(name) + '</div>';
+      return;
+    }
 
     shopGrid.innerHTML = ITEMS[tab].map((it) => {
       const owned = isOwned(name, tab, it), eqd = isEquipped(name, tab, it);
@@ -464,6 +547,46 @@
         '<div class="shop-item-name">' + it.name + '</div>' +
         '<div class="shop-item-note">' + (it.note || '') + '</div>' + btn + '</div>';
     }).join('');
+  }
+
+  /* ---------------- Name Change Card ---------------- */
+  const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';');
+  function nameCardHTML(name, coins) {
+    const locked = !!window.qcNameLocked, inRoom = mode() !== 'local';
+    const can = !locked && !inRoom && coins >= NAME_CARD_PRICE;
+    const note = locked ? 'Your name comes from your CrazyGames account, so it cannot be changed here.'
+      : inRoom ? 'Leave your room first, then you can use a Name Change Card.'
+      : 'This is the only way to change your display name. Your coins, items and stats stay with you.';
+    return '<div class="shop-mission-ico">&#127915;</div>' +
+      '<div class="shop-mission-main">' +
+        '<div class="shop-mission-title">Name Change Card</div>' +
+        '<div class="shop-mission-sub">' + note + '</div>' +
+        '<div class="shop-mission-sub">Current name: <b>' + esc(name) + '</b></div>' +
+        (locked ? '' : '<input type="text" id="shop-newname" class="online-input" maxlength="20" placeholder="New name" autocomplete="off"' + (inRoom ? ' disabled' : '') + '>') +
+      '</div>' +
+      (locked ? '' : '<button type="button" class="btn' + (can ? '' : ' btn-secondary') + '" data-act="rename" data-cat="name" data-id="card"' + (can ? '' : ' aria-disabled="true"') + '><i class="coin-ico"></i>' + NAME_CARD_PRICE + ' Use card</button>');
+  }
+  // Returns true when the name was changed. A refused name or a missing coin never costs anything.
+  function useNameCard(raw) {
+    if (window.qcNameLocked) { say('Your name comes from your CrazyGames account.', true); return false; }
+    if (mode() !== 'local') { say('Leave your room first, then use the card.', true); return false; }
+    if (S()) { say('Name cards are not available with the online wallet yet.', true); return false; }
+    const old = activeName(), a = acct(old);
+    const wanted = String(raw || '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 20);
+    if (!wanted) { say('Type the new name first.', true); return false; }
+    if (wanted === old) { say('That is already your name.', true); return false; }
+    if (a.coins < NAME_CARD_PRICE) { say('Not enough coins. You need ' + (NAME_CARD_PRICE - a.coins) + ' more.', true); return false; }
+    const err = typeof window.qcSetName === 'function' ? window.qcSetName(wanted) : 'Name change is not available.';
+    if (err) { say(err, true); return false; }
+    a.coins -= NAME_CARD_PRICE; save();
+    // Wins, streak and colour themes follow the player to the new name (the old record is left as it was)
+    try {
+      const P = JSON.parse(localStorage.getItem('quantum_core_profiles') || '{}'), neu = activeName();
+      if (P[old] && !P[neu]) { P[neu] = JSON.parse(JSON.stringify(P[old])); localStorage.setItem('quantum_core_profiles', JSON.stringify(P)); }
+    } catch (e) {}
+    updateChip(false); refreshNodeRows(); ching();
+    say('Name changed to ' + activeName() + '.');
+    return true;
   }
 
   function equip(name, cat, id) {
@@ -509,11 +632,19 @@
     const b = e.target.closest('button[data-act]');
     if (!b || b.disabled) return;
     const name = activeName(), cat = b.dataset.cat, id = b.dataset.id, act = b.dataset.act;
+    if (act === 'rename') {
+      const inp = shopGrid.querySelector('#shop-newname');
+      if (useNameCard(inp ? inp.value : '')) renderShop();
+      return;
+    }
     if (act === 'buy') buy(name, cat, id);
     else if (act === 'equip') { equip(name, cat, id); say('Equipped.'); }
     else if (act === 'remove') { equip(name, cat, ''); say('Title removed.'); }
     renderShop();
     if (typeof applyTitles === 'function') applyTitles();
+  });
+  shopGrid.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && e.target && e.target.id === 'shop-newname') { if (useNameCard(e.target.value)) renderShop(); }
   });
   shopTabs.addEventListener('click', (e) => {
     const b = e.target.closest('button[data-tab]');
@@ -551,7 +682,7 @@
       summary.style.display = 'flex';
       return;
     }
-    const parts = Object.keys(matchEarn).map((n) => n + ' +' + matchEarn[n]);
+    const parts = Object.keys(matchEarn).map((n) => (window.escapeHTML ? window.escapeHTML(n) : String(n).replace(/[&<>"']/g, (c) => '&#' + c.charCodeAt(0) + ';')) + ' +' + matchEarn[n]);
     if (!parts.length) { summary.style.display = 'none'; return; }
     summary.innerHTML = '<i class="coin-ico"></i> Coins earned: ' + parts.join(', ');
     summary.style.display = 'flex';
@@ -562,6 +693,7 @@
     if (typeof gameConfig === 'undefined' || !gameConfig.players) return;
     gameConfig.players.forEach((p) => {
       if (p.type !== 'human') return;
+      if (p.name === activeName() && typeof myPlayerId !== 'undefined' && myPlayerId !== null && p.id !== myPlayerId) return;   // same name, different player: do not show my title on them
       const a = peek(p.name);
       if (!a || !a.eq.title) return;
       const it = findItem('title', a.eq.title);
@@ -657,17 +789,18 @@
       if (S()) {
         serverSettle(ranked, winner ? winner.name : null);
       } else {
-        const won = !!(winner && winner.name === ranked.me);
+        const won = !!(winner && winner.name === ranked.me && (typeof myPlayerId === 'undefined' || myPlayerId === null || winner.id === myPlayerId));
         const payout = won ? (RANKED.prize[ranked.size] || 0) : 0;
         if (payout) credit(ranked.me, payout, 'Winner payout');
         ranked.net = payout - ranked.paid;
       }
     }
-    const longEnough = (gameState.history || []).length >= FARM.minRounds;
+    // payGameOver only runs once the whole match has finished (game over screen). Aborted or abandoned matches never reach it.
+    // Per-round rewards (round wins, "Win N rounds" missions) are paid in tick() as each round is won, not here.
     eligible().forEach((p) => {
       rateFor(p.name);
       countMatch(p.name);
-      if (!longEnough) return;   // too short: no finish or win reward
+      friendMission(p.name);
       const won = !!(winner && winner.id === p.id);
       const streakNow = won ? ((window.getProfile ? window.getProfile(p.name).currentStreak : 1) || 1) : 0;
       addMission(p.name, 'matchEnd', { won, level: aiLevelNow(), streak: streakNow });

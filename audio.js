@@ -608,73 +608,6 @@ class QuantumAudio {
      ------------------------------------------------------------------ */
   startMenuAmbient() {
     return; // homepage music removed
-    this.init();
-    if (!this.ctx || this._amb) return;
-    if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
-
-    const ctx = this.ctx;
-    const now = ctx.currentTime;
-    const sess = { master: ctx.createGain(), filter: ctx.createBiquadFilter(), lfo: ctx.createOscillator(), lfoGain: ctx.createGain(), oscs: [], timer: null, step: 0, dead: false };
-    this._amb = sess;
-
-    sess.master.gain.setValueAtTime(0.0001, now);
-    sess.master.gain.exponentialRampToValueAtTime(0.05, now + 4);   // quiet: below the click sounds
-    sess.filter.type = 'lowpass';
-    sess.filter.frequency.setValueAtTime(900, now);
-    sess.filter.Q.setValueAtTime(0.4, now);
-    sess.lfo.type = 'sine';
-    sess.lfo.frequency.setValueAtTime(0.07, now);                   // slow breathing of the filter
-    sess.lfoGain.gain.setValueAtTime(260, now);
-    sess.lfo.connect(sess.lfoGain);
-    sess.lfoGain.connect(sess.filter.frequency);
-    sess.lfo.start(now);
-    sess.filter.connect(sess.master);
-    sess.master.connect(ctx.destination);
-
-    const chords = [
-      [110.00, 164.81, 220.00, 261.63],   // Am
-      [87.31, 130.81, 174.61, 261.63],    // F
-      [130.81, 196.00, 261.63, 329.63],   // C
-      [98.00, 146.83, 196.00, 246.94]     // G
-    ];
-    const CHORD_LEN = 8;                                              // seconds per chord
-
-    const playChord = () => {
-      if (sess.dead || this._amb !== sess) return;
-      const t = ctx.currentTime;
-      const notes = chords[sess.step % chords.length];
-      sess.step++;
-      notes.forEach((f, i) => {
-        [-4, 4].forEach((cents) => {                                  // two slightly detuned voices per note = soft chorus
-          const osc = ctx.createOscillator();
-          const g = ctx.createGain();
-          osc.type = 'triangle';
-          osc.frequency.setValueAtTime(f, t);
-          osc.detune.setValueAtTime(cents, t);
-          const peak = 0.16 / (1 + i * 0.25);
-          g.gain.setValueAtTime(0.0001, t);
-          g.gain.exponentialRampToValueAtTime(peak, t + 3);
-          g.gain.setValueAtTime(peak, t + CHORD_LEN - 0.5);
-          g.gain.exponentialRampToValueAtTime(0.0001, t + CHORD_LEN + 3);
-          osc.connect(g); g.connect(sess.filter);
-          osc.start(t);
-          osc.stop(t + CHORD_LEN + 3.2);
-          sess.oscs.push(osc);
-          osc.onended = () => { const k = sess.oscs.indexOf(osc); if (k >= 0) sess.oscs.splice(k, 1); try { g.disconnect(); } catch (_) {} };
-        });
-      });
-      sess.timer = setTimeout(playChord, CHORD_LEN * 1000);
-    };
-    playChord();
-
-    if (!this._ambVisBound) {                                          // pause while the tab is hidden
-      this._ambVisBound = true;
-      document.addEventListener('visibilitychange', () => {
-        if (!this.ctx || !this._amb) return;
-        if (document.hidden) { try { this.ctx.suspend(); } catch (_) {} }
-        else { try { this.ctx.resume(); } catch (_) {} }
-      });
-    }
   }
 
   stopMenuAmbient() {
@@ -718,6 +651,8 @@ class QuantumAudio {
 
   // Bright rising arpeggio ending on a soft major chord
   playVictoryJingle() {
+    if (this._jingleAt && Date.now() - this._jingleAt < 6000) return;   // never stack the ending jingle
+    this._jingleAt = Date.now();
     this.init();
     if (!this.ctx) return;
     if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
@@ -732,6 +667,8 @@ class QuantumAudio {
 
   // Slow, soft falling phrase in a minor key
   playDefeatJingle() {
+    if (this._jingleAt && Date.now() - this._jingleAt < 6000) return;   // never stack the ending jingle
+    this._jingleAt = Date.now();
     this.init();
     if (!this.ctx) return;
     if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();

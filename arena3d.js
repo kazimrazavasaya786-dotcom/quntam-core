@@ -329,7 +329,7 @@
     tensionS += (tension - tensionS) * Math.min(1, dt * 2);
 
     const phase = typeof gameState !== 'undefined' ? gameState.phase : null;
-    if (phase !== lastPhase) { if (lastPhase !== null) { kick = Math.max(kick, 0.8); shockT = 0; } lastPhase = phase; }
+    if (phase !== lastPhase) { if (lastPhase !== null && !(window.qcQuiet && performance.now() < window.qcQuiet)) { kick = Math.max(kick, 0.8); shockT = 0; } lastPhase = phase; }
     kick = Math.max(0, kick - dt * 1.6);
 
     // colour of the whole reactor follows tension; victory turns it green

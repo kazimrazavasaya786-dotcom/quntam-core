@@ -3167,3 +3167,93 @@ body.setup-active .mission-card { display: block; }
   .mc-reward small { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .mc-bar i, .mc-road i.cur { animation: none; } }
+
+
+
+/* Final duel: only 0, 1 and 100 can be picked */
+.duel-choices {
+  display: flex;
+  justify-content: center;
+  gap: 0.8rem;
+  margin: 1rem 0;
+}
+.duel-choice-btn {
+  background: rgba(0, 229, 255, 0.05);
+  border: 1px solid rgba(0, 229, 255, 0.25);
+  color: var(--accent-cyan);
+  font-family: var(--font-lcd);
+  font-size: 2rem;
+  font-weight: 900;
+  min-width: 88px;
+  height: 80px;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: all var(--transition-speed);
+  user-select: none;
+}
+.duel-choice-btn:hover {
+  background: rgba(0, 229, 255, 0.15);
+  border-color: var(--accent-cyan);
+}
+.duel-choice-btn.selected {
+  background: var(--accent-cyan);
+  color: var(--text-dark);
+  box-shadow: 0 0 14px rgba(0, 229, 255, 0.5);
+}
+#btn-lock-input:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+
+/* Shop: permanent "play with a new friend" mission */
+.shop-mission {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  padding: 0.8rem 1rem;
+  background: rgba(255, 215, 0, 0.05);
+  border: 1px solid rgba(255, 215, 0, 0.3);
+  border-radius: 10px;
+}
+.shop-mission-ico { font-size: 1.8rem; line-height: 1; }
+.shop-mission-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.2rem; }
+.shop-mission-title { font-family: var(--font-lcd); color: #ffd700; font-size: 0.95rem; text-transform: uppercase; letter-spacing: 0.5px; }
+.shop-mission-sub { font-size: 0.75rem; color: var(--text-secondary); line-height: 1.4; }
+.shop-mission-sub b { color: var(--text-primary); }
+
+.shop-grid.shop-grid-single { grid-template-columns: 1fr; }
+
+
+/* Average / Target readout repeated above the input button */
+.lcd-mirror { display: flex; justify-content: center; margin: 0.2rem 0 0.7rem; }
+.lcd-mirror .lcd-readout { gap: 1.6rem; padding: 0.3rem 0.9rem; }
+.lcd-mirror .lcd-value { font-size: 1rem; }
+@media (max-height: 500px) and (orientation: landscape) {
+  .lcd-mirror { margin: 0 0 0.35rem; }
+  .lcd-mirror .lcd-readout { flex-direction: row; gap: 1rem; padding: 0.2rem 0.6rem; }
+  .lcd-mirror .lcd-block { flex-direction: row; align-items: baseline; gap: 0.4rem; }
+}
+
+.stats-panel summary { cursor: pointer; font-weight: 700; }
+#archives-list { max-height: 12rem; overflow-y: auto; }
+
+#audio-toggle-btn { display: none !important; }
+#settings-btn { font-size: 1.25rem; line-height: 1; z-index: 20; }
+#round-timer { position: fixed; top: 0.5rem; left: 50%; transform: translateX(-50%); z-index: 9999; padding: 0.3rem 0.8rem; border-radius: 6px; background: #06121f; color: #00e5ff; pointer-events: none; }
+#settings-dialog { margin: auto; padding: 1.25rem; border: 1px solid #00e5ff; border-radius: 10px; background: #0a1220; color: #e8f4ff; max-width: 90vw; }
+#settings-dialog label { display: block; margin: 0.75rem 0; }
+
+#settings-btn { display: flex; align-items: center; justify-content: center; min-width: 44px; min-height: 44px; color: #c4c9d0; background: #2b2f36; border: 1px solid #6b7280; opacity: 1; }
+
+/* Phones and small frames: same controls as laptop, packed tighter */
+@media (max-width: 600px), (max-width: 900px) and (max-height: 520px) {
+  .arena-controls-card { background: #0a0c12; }
+  .arena-controls-card .lcd-mirror { margin: 0; padding: 0.25rem 0.5rem; width: 100%; box-sizing: border-box; }
+  #btn-slider-plus, #btn-slider-minus { -webkit-tap-highlight-color: transparent; }
+}
+
+/* Narrow desktop frames (e.g. 907px wide): hide the name in the coin badge so it never covers the title */
+@media (max-width: 1000px) {
+  .coin-chip small { display: none; }
+}
