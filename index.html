@@ -6,6 +6,7 @@
   <meta name="theme-color" content="#0a0b10">
   <title>Read Mind and Win: Number Duel</title>
   <link rel="stylesheet" href="style.css">
+  <script src="https://sdk.crazygames.com/crazygames-sdk-v3.js"></script>
 </head>
 <body>
 
@@ -47,7 +48,7 @@
       <div id="online-join-section" class="setup-section" style="display: none; text-align: center;">
         <h3>Join a Room</h3>
         <div class="online-form">
-          <input type="text" id="join-player-name" class="online-input" placeholder="Your display name" maxlength="20">
+          <input type="text" id="join-player-name" class="online-input" placeholder="Your display name" maxlength="20" readonly title="Your name can be changed with a Name Change Card in the Shop">
           <input type="text" id="join-room-code" class="online-input online-code" placeholder="Room code" maxlength="4">
           <button id="btn-join-room" class="btn online-input">Connect</button>
         </div>
@@ -60,7 +61,7 @@
       <div id="online-host-section" class="setup-section" style="display: none; text-align: center;">
         <h3>Host Lobby</h3>
         <div class="online-form">
-          <input type="text" id="host-player-name" class="online-input" placeholder="Your display name" maxlength="20" value="Host">
+          <input type="text" id="host-player-name" class="online-input" placeholder="Your display name" maxlength="20" value="Host" readonly title="Your name can be changed with a Name Change Card in the Shop">
         </div>
         <div class="room-code-box">
           <div class="room-code-label">Share this room code</div>
@@ -99,6 +100,12 @@
         </div>
         <div id="queue-result" class="queue-result" aria-live="polite"></div>
       </div>
+
+      <details class="setup-section stats-panel">
+        <summary>Your Stats</summary>
+        <p class="mode-note">Saved on this device only.</p>
+        <div id="archives-list"></div>
+      </details>
 
       <div id="standard-setup-sections">
         <div class="setup-section">
@@ -155,6 +162,11 @@
         
         <div id="turn-input-controls" style="display: none; animation: fadeIn 0.3s ease-out;">
           <p class="turn-mult" id="turn-mult"></p>
+          <div id="duel-choices" class="duel-choices" style="display: none;">
+            <button type="button" class="duel-choice-btn" data-value="0">0</button>
+            <button type="button" class="duel-choice-btn" data-value="1">1</button>
+            <button type="button" class="duel-choice-btn" data-value="100">100</button>
+          </div>
           <div class="slider-container">
             <div class="slider-value-wrapper">
               <button type="button" id="btn-slider-minus" class="btn-slider-adj" title="Decrease Value">-</button>
@@ -223,9 +235,23 @@
               Initialize choices. Turn inputs required.
             </p>
 
+            <!-- Same Average / Target readout as the top right corner, repeated here above the input button -->
+            <div class="lcd-mirror" id="lcd-mirror">
+              <div class="lcd-readout">
+                <div class="lcd-block">
+                  <span class="lcd-label">Average</span>
+                  <span class="lcd-value" id="lcd-mirror-average">--.--</span>
+                </div>
+                <div class="lcd-block">
+                  <span class="lcd-label" id="lcd-mirror-label">Target ×0.8</span>
+                  <span class="lcd-value result" id="lcd-mirror-target">--.--</span>
+                </div>
+              </div>
+            </div>
+
             <div class="arena-action-row">
               <button id="btn-arena-action" class="btn btn-arena-action">
-                Begin Inputs
+                Meltdowns and Begin
               </button>
               <button id="btn-abort-game" class="btn btn-secondary btn-danger btn-abort">
                 Abort
@@ -302,27 +328,11 @@
       <div class="turn-instruction protocols-title">HOW TO PLAY</div>
 
       <div class="protocols-body">
-        <div>
-          <strong style="color: var(--text-primary);">Goal:</strong> Be the last player standing. Everyone starts at <strong style="color: var(--accent-green);">0 stability</strong>. Lose a round and you drop by 1. Reach <strong style="color: var(--accent-orange);">-10</strong> and you melt down and are out.
-        </div>
+        <div>Everyone secretly picks a number from <strong style="color: var(--accent-cyan);">0 to 100</strong>. Land closest to <strong style="color: var(--accent-cyan);">80% of the average</strong> and you survive the round.</div>
 
-        <div>
-          <strong style="color: var(--text-primary);">Every round:</strong>
-          <ol style="margin-left: 1.5rem; margin-top: 0.3rem; display: flex; flex-direction: column; gap: 0.3rem;">
-            <li>Press <strong style="color: var(--accent-cyan);">Begin Inputs</strong>. Each player secretly picks a number from <strong style="color: var(--accent-cyan);">0 to 100</strong>.</li>
-            <li>The game works out the average of all picks.</li>
-            <li>It takes <strong style="color: var(--accent-cyan);">20% off that average</strong> (average &times; 0.8). That is the target. If every player ever picks 5 or lower, the multiplier switches to a random value from &times;1.1 to &times;1.5 each round. If every player then picks 95 or higher, it goes back to &times;0.8. This can repeat until only two players are left; then the multiplier stays at &times;0.8 until the end, and a popup announces the multiplier before each round.</li>
-            <li>The player closest to the target wins the round and loses nothing. Everyone else loses 1 stability.</li>
-          </ol>
-        </div>
+        <div>You have to <strong style="color: var(--text-primary);">read other minds</strong>: predict their numbers, then pick <strong style="color: var(--accent-orange);">20% lower</strong>.</div>
 
-        <div>
-          <strong style="color: var(--text-primary);">The trick:</strong> You have to read other minds. Do not pick the number you expect the average to be. Work out what the others will pick, then go <strong style="color: var(--accent-orange);">20% lower than that</strong> (if the multiplier changes later, adjust to match; at &times;1.1 to &times;1.5 the target is higher than the average). But everyone is thinking the same thing, so the numbers keep sinking. Ask yourself how many steps deep the others are thinking, and stay one step ahead.
-        </div>
-
-        <div>
-          <strong style="color: var(--text-primary);">Coins:</strong> Earn coins for winning rounds and matches, then spend them in the Shop.
-        </div>
+        <div>Whoever reaches <strong style="color: var(--accent-orange);">-10 stability</strong> is eliminated.</div>
       </div>
 
       <button id="btn-close-protocols" class="btn btn-center">Got it, let's play</button>
@@ -373,7 +383,7 @@
     </div>
   </div>
 
-  <!-- ROUND EXPLAINER (first match, rounds 1-3) -->
+  <!-- ROUND EXPLAINER (first match ever, round 1 only) -->
   <div id="round-explainer-modal" class="turn-overlay explainer-modal" style="display: none; z-index: 205;">
     <div class="glass-panel explainer-card">
       <div class="turn-instruction" id="explainer-title">ROUND 1 RESULT</div>
@@ -382,7 +392,8 @@
         <p>After multiplying by <strong id="ex-mult">0.8</strong> (which means taking <strong id="ex-pct">80%</strong> of the average), the target is <strong id="ex-target">--</strong>.</p>
         <p id="ex-winner-line"></p>
       </div>
-      <p class="explainer-note">This guide only appears in your first game, for the first 3 rounds.</p>
+        <p id="ex-corner-note" style="display: none;">The <strong>average</strong> and <strong>target</strong> are shown above the input button for every round.</p>
+      <p class="explainer-note" id="ex-first-game-note">This guide only appears in your first game, for the first 3 rounds.</p>
       <button type="button" id="btn-close-explainer" class="btn btn-center">Continue</button>
     </div>
   </div>
@@ -411,14 +422,18 @@
 
   <script src="peerjs.min.js"></script>
   <script src="audio.js"></script>
+  <script src="supabase.js"></script>
+  <script src="rt-transport.js"></script>
   <script src="network.js"></script>
   <script src="script.js"></script>
-  <script src="supabase.js"></script>
   <script src="server.js"></script>
   <script src="coins.js"></script>
   <script src="online.js"></script>
+  <script src="seal.js"></script>
+  <script src="settings.js"></script>
   <script src="telemetry.js"></script>
   <script src="three.min.js"></script>
   <script src="arena3d.js"></script>
+  <script src="crazygames.js"></script>
 </body>
 </html>
