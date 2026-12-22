@@ -58,6 +58,8 @@
         beginBtn.textContent = roundStartLabel();
         beginBtn.style.display = window.qcDead && window.qcDead() ? 'none' : 'block';
         catchUp();
+        // One press is enough (same as the host): open this player's number picker now, unless there is a popup to read or a 5 s "Begin Inputs" after a meltdown
+        if (!guestRuleOpen() && !beginInputsMode() && !multiplierPopupDue()) qcGuestBegin();
       }
     }
     // This player pressed Got it (or it timed out): carry on to the next round without waiting for the host
