@@ -432,8 +432,8 @@ function syncClientFromHost(payload) {
   if (gameState.phase !== 'rule_notice' && !guestRuleOpen()) {
     hideRuleNoticeModal();   // a joined player's popup stays until THEY close it (or its 20 seconds end)
   }
-  if (gameState.phase !== 'arena') {
-    hideMultiplierPopup();
+  if (gameState.phase === 'setup' || gameState.phase === 'game_over') {
+    hideMultiplierPopup();   // otherwise each player closes their own popup: the host's Got It never closes it for them
   }
 
   syncAudioToggleVisibility();
@@ -704,6 +704,7 @@ function initApp() {
         showDialog({ message: message || 'Disconnected from host' });
         gameState.phase = 'setup';
         gameState.rulePopupBegin = false; gameState.meltdownBegin = false;
+        guestRuleQueue = []; hideRuleNoticeModal(); hideMultiplierPopup();
         switchScreen('setup');
         const msg = document.getElementById('join-status-msg');
         if (msg) {
@@ -2258,7 +2259,7 @@ function resetScalePlot() {
 
 // Handle control button clicks in the Sidebar
 function handleArenaAction(source) {
-  if (isOnlineClient() && gameState.phase !== 'reveal' && gameState.phase !== 'meltdown_check') return;   // joined players run their own result steps (see seal.js)
+  if (isOnlineClient() && (source !== 'self' || (gameState.phase !== 'reveal' && gameState.phase !== 'meltdown_check'))) return;   // joined players run their own result steps (see seal.js)
   if (gameOverTimer) return;   // match is ending: ignore the auto countdown, otherwise it re-presses forever and freezes the page
   if (source !== 'guest') playSelectSound();   // another player's press stays silent here
   
@@ -2277,7 +2278,7 @@ function handleArenaAction(source) {
     holdArenaBroadcast = true;
     try { prepareNextRoundOrFinish(); } finally { holdArenaBroadcast = false; }
     // "Meltdowns and Begin": when the next round is ready (no rule notice, game not over, no multiplier popup to read), start its inputs right away
-    if (gameState.phase === 'arena' && !multiplierPopupDue() && !remote) {
+    if (gameState.phase === 'arena' && !multiplierPopupDue() && !remote && !beginInputsMode()) {   // after a real meltdown everyone gets the 5 s "Begin Inputs" button
       hideMultiplierPopup();
       gameState.phase = 'input';
       gatherNextInput();   // sends the state

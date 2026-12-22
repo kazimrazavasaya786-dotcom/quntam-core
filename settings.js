@@ -194,7 +194,7 @@
     // Rule popup: it closes by itself after a fixed 20 seconds (3 s when no human is left), even if nobody presses the button.
     // The host / local device does the acknowledging; joined players see the same countdown on their button.
     if (phase === 'rule_notice' || guestRuleOpen()) {
-      const rk = isOnlineClient() ? 'g' + gameState.currentRound + ':' + guestRuleQueue.length : gameState.currentRound + ':' + (gameState.ruleNoticeQueue || []).length;
+      const rk = isOnlineClient() ? 'g' + guestRuleQueue.length :   /* no round number: the host moving on must not restart this player's seconds */ gameState.currentRound + ':' + (gameState.ruleNoticeQueue || []).length;
       if (rk !== ruleKey) { ruleKey = rk; ruleSince = Date.now(); }
       const secs = nobodyAlive() ? DEAD_MS : RULE_MS;   // fixed, not from Settings (Settings seconds are only for Meltdowns and Begin)
       const left = Math.max(0, Math.ceil(secs - (Date.now() - ruleSince) / 1000));
@@ -244,7 +244,8 @@
         // Round 1 and the round after a rule popup have no such countdown behind them, so they start fresh.
         // The host's own clock for this round (sent with its state) is the one to follow, e.g. when the host pressed Got it while this player was still reading.
         const hostEnd = window.qcGuestEnd && window.qcGuestEndRound === own ? window.qcGuestEnd : 0;
-        ownEnd = lastMeltEnd ? lastMeltEnd : (hostEnd || Date.now() + secs * 1000);
+        ownEnd = gameState.rulePopupBegin ? Date.now() + secs * 1000   /* after a rule popup: full seconds from this player's own Got It */
+          : lastMeltEnd ? lastMeltEnd : (hostEnd || Date.now() + secs * 1000);
         lastMeltEnd = 0;
       }
       const left = Math.max(0, Math.ceil((ownEnd - Date.now()) / 1000));

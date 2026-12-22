@@ -50,6 +50,7 @@
         if (gameState.phase === 'rule_notice') {   // show this player's own popup and carry on underneath it
           guestRuleQueue = (gameState.ruleNoticeQueue || []).slice();
           gameState.ruleNoticeQueue = [];
+          gameState.meltdownBegin = false; gameState.rulePopupBegin = true;   // same as the host's Got It: full seconds after a rule popup
           finishMeltdownAndAdvanceRound();
           if (guestRuleQueue.length) { showRuleNotice(guestRuleQueue[0], { announce: true }); ackBtn.style.display = 'block'; }
         }
