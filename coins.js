@@ -579,11 +579,6 @@
     const err = typeof window.qcSetName === 'function' ? window.qcSetName(wanted) : 'Name change is not available.';
     if (err) { say(err, true); return false; }
     a.coins -= NAME_CARD_PRICE; save();
-    // Wins, streak and colour themes follow the player to the new name (the old record is left as it was)
-    try {
-      const P = JSON.parse(localStorage.getItem('quantum_core_profiles') || '{}'), neu = activeName();
-      if (P[old] && !P[neu]) { P[neu] = JSON.parse(JSON.stringify(P[old])); localStorage.setItem('quantum_core_profiles', JSON.stringify(P)); }
-    } catch (e) {}
     updateChip(false); refreshNodeRows(); ching();
     say('Name changed to ' + activeName() + '.');
     return true;

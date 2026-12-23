@@ -314,11 +314,13 @@
   <!-- NAME GATE (first screen) -->
   <div id="name-gate" class="turn-overlay name-gate" style="display: none; z-index: 250;">
     <div class="glass-panel name-gate-card">
-      <div class="turn-instruction">WELCOME</div>
-      <h2 class="name-gate-title">What should we call you?</h2>
-      <input type="text" id="player-name-input" maxlength="20" placeholder="Enter your name" autocomplete="off">
+      <div class="turn-instruction">GUEST LOGIN</div>
+      <h2 class="name-gate-title">Choose a username</h2>
+      <input type="text" id="player-name-input" maxlength="20" placeholder="Username (3 to 20 characters)" aria-label="Username" autocomplete="off">
       <div id="name-gate-error" class="name-gate-error" aria-live="polite"></div>
-      <button type="button" id="btn-name-continue" class="btn btn-center">Continue</button>
+      <button type="button" id="btn-name-continue" class="btn btn-center">Play as guest</button>
+      <button type="button" id="btn-name-cancel" class="btn btn-secondary btn-center">Back</button>
+      <p class="name-gate-note">No password or email needed. Your username and progress are saved on this device only.</p>
     </div>
   </div>
 

@@ -3794,16 +3794,55 @@ function setupExplainer() {
 
 // Welcome screen: ask for the player's name, then show the how-to-play popup
 function setupNameGate() {
-  // No name screen any more: players go straight to the menu.
-  // Name order: CrazyGames username (when the CrazyGames SDK is present and the player is logged in) -> the name saved on this device -> a guest name.
+  // Guest login: players start at once with an automatic name, and choose a username when they first open multiplayer.
+  // CrazyGames players who are logged in skip it and use their account name.
+  const GUEST_KEY = 'quantum_core_guest';
   const gate = document.getElementById('name-gate');
+  const input = document.getElementById('player-name-input');
+  const error = document.getElementById('name-gate-error');
+  const button = document.getElementById('btn-name-continue');
   if (gate) gate.style.display = 'none';
-  window.qcNameLocked = false;   // true while the name comes from a CrazyGames account
+
+  const readGuest = () => {
+    try {
+      const g = JSON.parse(localStorage.getItem(GUEST_KEY));
+      return g && typeof g.username === 'string' ? g : null;
+    } catch (e) { return null; }
+  };
+  const saveGuest = (username) => {
+    const now = new Date().toISOString();
+    const old = readGuest();
+    try {
+      localStorage.setItem(GUEST_KEY, JSON.stringify({ username, createdAt: (old && old.createdAt) || now, lastLoginAt: now }));
+    } catch (e) {}
+  };
+
+  const cancel = document.getElementById('btn-name-cancel');
+  let pending = null;   // the multiplayer button the player pressed before choosing a username
+
+  const closeLogin = (carryOn) => {
+    if (gate) gate.style.display = 'none';
+    const next = pending;
+    pending = null;
+    if (carryOn && next) next.click();
+  };
+
+  // Only real taps are stopped: invite links press these buttons from code and go straight into the room
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest && e.target.closest('#btn-mode-friends, #btn-mode-online');
+    if (!btn || !e.isTrusted || !gate || window.qcNameLocked || readGuest()) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    pending = btn;
+    error.textContent = '';
+    gate.style.display = 'flex';
+    input.focus();
+  }, true);
 
   const apply = (n, remember) => {
     playerName = n;
     try {
-      if (remember) localStorage.setItem('quantum_core_player_name', n);
+      if (remember) { localStorage.setItem('quantum_core_player_name', n); saveGuest(n); }
       localStorage.setItem('quantum_core_active_profile', n);
     } catch (e) {}
     ['host-player-name', 'join-player-name'].forEach(id => {
@@ -3826,6 +3865,16 @@ function setupNameGate() {
     if (!n) return 'Please enter a name.';
     if (/^AI\s*\d+$/i.test(n)) return 'That name is reserved for computer players.';
     if (QCNames.isBlocked(n)) return 'Please choose a different name.';
+    // A rename changes only the username: move this player's record to it (no copy left under the old name)
+    const previous = getPlayerName();
+    try {
+      const profiles = JSON.parse(localStorage.getItem('quantum_core_profiles') || '{}');
+      if (n !== previous && profiles[previous]) {
+        profiles[n] = profiles[previous];
+        delete profiles[previous];
+        localStorage.setItem('quantum_core_profiles', JSON.stringify(profiles));
+      }
+    } catch (e) {}
     apply(n, true);
     return '';
   };
@@ -3834,12 +3883,32 @@ function setupNameGate() {
     let saved = '';
     try { saved = localStorage.getItem('quantum_core_player_name') || ''; } catch (e) {}
     if (saved && (QCNames.isBlocked(saved) || /^AI\s*\d+$/i.test(saved))) saved = '';
-    let n = saved;
-    if (!n) {
-      n = 'Player ' + (1000 + Math.floor(Math.random() * 9000));   // guest name, can be changed in Settings
-      try { localStorage.setItem('quantum_core_player_name', n); } catch (e) {}
-    }
+    const guest = readGuest();
+    let n = (guest && QCNames.clean(guest.username, '')) || saved;
+    if (!n) n = 'Player ' + (1000 + Math.floor(Math.random() * 9000));   // placeholder until login
     apply(n, false);
+
+    const submit = () => {
+      if (window.qcNameLocked) return;
+      const wanted = input.value.replace(/\s+/g, ' ').trim();
+      if (wanted.length < 3) { error.textContent = 'Use at least 3 characters.'; input.focus(); return; }
+      const problem = window.qcSetName(wanted);
+      if (problem) { error.textContent = problem; input.focus(); return; }
+      closeLogin(true);
+    };
+    bindClick(cancel, () => closeLogin(false));
+    bindClick(button, submit);
+    input.addEventListener('keydown', (e) => { if (e.key === 'Enter') submit(); });
+    input.addEventListener('input', () => { error.textContent = ''; });
+
+    if (guest) saveGuest(getPlayerName());
+
+    let seenRules = false;
+    try { seenRules = localStorage.getItem('quantum_core_rules_seen') === '1'; } catch (e) {}
+    if (!seenRules && protocolsModal) {
+      protocolsModal.style.display = 'flex';
+      try { localStorage.setItem('quantum_core_rules_seen', '1'); } catch (e) {}
+    }
 
     // CrazyGames: use the account name when the SDK is on the page and the player is logged in
     const cg = window.CrazyGames && window.CrazyGames.SDK;
@@ -3850,16 +3919,13 @@ function setupNameGate() {
         .then(() => (cg.environment === 'disabled' ? null : cg.user.getUser()))
         .then((u) => {
           const cgName = u && u.username ? QCNames.clean(u.username, '') : '';
-          if (cgName) { window.qcNameLocked = true; apply(cgName, false); }
+          if (cgName) {
+            window.qcNameLocked = true;
+            apply(cgName, false);
+            if (gate && gate.style.display !== 'none') closeLogin(true);   // answered while the username screen was open
+          }
         })
         .catch(() => {});
-    }
-
-    let seenRules = false;
-    try { seenRules = localStorage.getItem('quantum_core_rules_seen') === '1'; } catch (e) {}
-    if (!seenRules && protocolsModal) {
-      protocolsModal.style.display = 'flex';
-      try { localStorage.setItem('quantum_core_rules_seen', '1'); } catch (e) {}
     }
   }, 0);
 }

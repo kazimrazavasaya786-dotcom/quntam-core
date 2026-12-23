@@ -29,6 +29,7 @@
     const g = gm();
     currentRoom = code;
     if (!g) return;
+    showInviteLinkButton(asHost);
     // Room Data is the current way to share the room; the old invite button is deprecated (kept only as a fallback)
     if (g.updateRoom) safe(() => g.updateRoom({ roomId: code, isJoinable: true, inviteParams: { roomId: code } }));
     else if (asHost && g.showInviteButton) safe(() => g.showInviteButton({ roomId: code }));
@@ -41,6 +42,47 @@
     if (g.leftRoom) safe(() => g.leftRoom());
     else if (g.hideInviteButton) safe(() => g.hideInviteButton());
   }
+  // In-game "Copy Invite Link" button for the host lobby
+  function showInviteLinkButton(asHost) {
+    const g = gm();
+    const after = $('btn-copy-room-code');
+    if (!asHost || !g || !g.inviteLink || !after) return;
+    let btn = $('btn-copy-invite-link');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'btn-copy-invite-link';
+      btn.className = after.className;
+      btn.textContent = 'Copy Invite Link';
+      after.insertAdjacentElement('afterend', btn);
+      btn.addEventListener('click', async () => {
+        if (!currentRoom) return;
+        let link = null;
+        try { link = await gm().inviteLink({ roomId: currentRoom }); } catch (e) { console.warn('CrazyGames SDK:', e); }
+        if (!link) return;
+        try {
+          await navigator.clipboard.writeText(link);
+          btn.textContent = 'Copied!';
+          setTimeout(() => { btn.textContent = 'Copy Invite Link'; }, 1200);
+        } catch (_) {
+          if (typeof showDialog === 'function') showDialog({ message: 'Copy this invite link:', code: link });
+        }
+      });
+    }
+  }
+
+  // Players arriving to play with friends skip the How to Play popup and leave any running match first
+  function prepareForRoom() {
+    const popup = $('protocols-modal');
+    if (popup) popup.style.display = 'none';
+    if (typeof gameState !== 'undefined' && gameState.phase !== 'setup' && typeof doAbortGame === 'function') doAbortGame();
+  }
+
+  // CrazyGames "mute audio" setting
+  function applySettings(settings) {
+    if (window.quantumAudio) window.quantumAudio.setPlatformMute(!!(settings && settings.muteAudio));
+  }
+
   // Host reports whether more players can still join: only in the lobby (before the game starts), and the room holds the host + 4 players
   let lobbyCount = 1;
   let inLobby = true;
@@ -48,6 +90,8 @@
     const g = gm();
     if (g && currentRoom && g.updateRoom && window.Network && window.Network.getMode() === 'host') {
       safe(() => g.updateRoom({ isJoinable: inLobby && lobbyCount < 5 }));
+    } else if (g && currentRoom && g.updateRoom) {
+      safe(() => g.updateRoom({ isJoinable: inLobby }));   // guests: not joinable once the match has started
     }
   }
   function lobbyChanged(count) { lobbyCount = count; refreshJoinable(); }
@@ -56,6 +100,7 @@
   function joinRoomFromInvite(rawCode) {
     const code = String(rawCode || '').trim().toUpperCase().slice(0, 4);
     if (code.length < 4) return;
+    prepareForRoom();
     click('btn-mode-friends');
     click('btn-mode-join');
     const codeInput = $('join-room-code');
@@ -66,6 +111,7 @@
   }
 
   function startInstantRoom() {
+    prepareForRoom();
     click('btn-mode-friends');
     click('btn-mode-host');
   }
@@ -116,6 +162,12 @@
         console.warn('CrazyGames SDK failed to start:', e);
         sdk = null;
       }
+    }
+
+    const game = gm();
+    if (game) {
+      safe(() => applySettings(game.settings));
+      if (game.addSettingsChangeListener) safe(() => game.addSettingsChangeListener(applySettings));
     }
 
     await useCrazyGamesName();

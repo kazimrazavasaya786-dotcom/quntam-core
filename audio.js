@@ -11,9 +11,18 @@ class QuantumAudio {
     try {
       this.ctx = new (window.AudioContext || window.webkitAudioContext)();
       this.unlocked = true;
+      this.out = this.ctx.createGain();
+      this.out.gain.value = this.platformMuted ? 0 : 1;
+      this.out.connect(this.ctx.destination);
     } catch (e) {
       console.warn("Web Audio API not supported on this browser", e);
     }
+  }
+
+  // CrazyGames mute setting: overrides the in-game sound toggles
+  setPlatformMute(muted) {
+    this.platformMuted = !!muted;
+    if (this.out) this.out.gain.value = this.platformMuted ? 0 : 1;
   }
 
   // Play a simple digital click sound
@@ -37,7 +46,7 @@ class QuantumAudio {
     gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 0.05);
 
     osc.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(this.out);
 
     osc.start();
     osc.stop(this.ctx.currentTime + 0.05);
@@ -71,7 +80,7 @@ class QuantumAudio {
 
     osc1.connect(gain);
     osc2.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(this.out);
 
     osc1.start();
     osc2.start();
@@ -110,12 +119,12 @@ class QuantumAudio {
 
       noiseNode.connect(filter);
       filter.connect(gainNoise);
-      gainNoise.connect(this.ctx.destination);
+      gainNoise.connect(this.out);
       noiseNode.start();
     }
 
     osc.connect(gainOsc);
-    gainOsc.connect(this.ctx.destination);
+    gainOsc.connect(this.out);
 
     osc.start();
     osc.stop(this.ctx.currentTime + 0.4);
@@ -146,7 +155,7 @@ class QuantumAudio {
 
     noiseNode.connect(filter);
     filter.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(this.out);
 
     noiseNode.start();
     noiseNode.stop(this.ctx.currentTime + 0.75);
@@ -170,7 +179,7 @@ class QuantumAudio {
     gain.gain.exponentialRampToValueAtTime(0.0001, time + 0.035);
 
     osc.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(this.out);
 
     osc.start(time);
     osc.stop(time + 0.04);
@@ -192,7 +201,7 @@ class QuantumAudio {
     gain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + 0.03);
 
     osc.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(this.out);
 
     osc.start();
     osc.stop(this.ctx.currentTime + 0.03);
@@ -224,7 +233,7 @@ class QuantumAudio {
 
     osc.connect(filter);
     filter.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(this.out);
 
     osc.start();
     osc.stop(this.ctx.currentTime + duration);
@@ -240,7 +249,7 @@ class QuantumAudio {
       noiseGain.gain.exponentialRampToValueAtTime(0.001, this.ctx.currentTime + duration);
 
       noiseNode.connect(noiseGain);
-      noiseGain.connect(this.ctx.destination);
+      noiseGain.connect(this.out);
       noiseNode.start();
       noiseNode.stop(this.ctx.currentTime + duration);
     }
@@ -263,7 +272,7 @@ class QuantumAudio {
       gain.gain.linearRampToValueAtTime(i === 0 ? 0.18 : 0.12, now + offset + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.16);
       osc.connect(gain);
-      gain.connect(this.ctx.destination);
+      gain.connect(this.out);
       osc.start(now + offset);
       osc.stop(now + offset + 0.18);
     });
@@ -297,7 +306,7 @@ class QuantumAudio {
     osc1.connect(filter);
     osc2.connect(filter);
     filter.connect(gain);
-    gain.connect(this.ctx.destination);
+    gain.connect(this.out);
 
     osc1.start(now);
     osc2.start(now);
@@ -355,7 +364,7 @@ class QuantumAudio {
 
     this._musicMaster.connect(this._musicComp);
     this._musicComp.connect(this._musicOut);
-    this._musicOut.connect(this.ctx.destination);
+    this._musicOut.connect(this.out);
 
     this._startDeepDrone();
     this._startAirBed();
@@ -658,7 +667,7 @@ class QuantumAudio {
     if ((this.ctx.state === 'suspended' || this.ctx.state === 'interrupted')) this.ctx.resume();
     const out = this.ctx.createGain();
     out.gain.value = 1;
-    out.connect(this.ctx.destination);
+    out.connect(this.out);
     [523.25, 659.25, 783.99, 1046.50].forEach((f, i) => this._jingleNote(f, i * 0.14, 0.55, 'triangle', 0.08, out));
     [523.25, 659.25, 783.99].forEach((f) => this._jingleNote(f, 0.58, 1.3, 'sine', 0.05, out));
     this._jingleNote(2093.0, 0.58, 0.6, 'sine', 0.015, out);          // little sparkle
@@ -676,7 +685,7 @@ class QuantumAudio {
     out.gain.value = 1;
     const lp = this.ctx.createBiquadFilter();
     lp.type = 'lowpass'; lp.frequency.value = 1100;
-    out.connect(lp); lp.connect(this.ctx.destination);
+    out.connect(lp); lp.connect(this.out);
     [[329.63, 0], [293.66, 0.3], [261.63, 0.6]].forEach(([f, st]) => this._jingleNote(f, st, 0.6, 'triangle', 0.09, out));
     this._jingleNote(220.00, 0.95, 1.6, 'triangle', 0.09, out);
     this._jingleNote(110.00, 0.95, 1.8, 'sine', 0.06, out);
