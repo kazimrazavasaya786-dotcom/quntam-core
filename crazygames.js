@@ -28,6 +28,7 @@
   function roomOpened(code, asHost) {
     const g = gm();
     currentRoom = code;
+    sentJoinable = null;
     if (!g) return;
     showInviteLinkButton(asHost);
     // Room Data is the current way to share the room; the old invite button is deprecated (kept only as a fallback)
@@ -38,6 +39,7 @@
     const g = gm();
     if (!currentRoom) return;
     currentRoom = null;
+    sentJoinable = null;
     if (!g) return;
     if (g.leftRoom) safe(() => g.leftRoom());
     else if (g.hideInviteButton) safe(() => g.hideInviteButton());
@@ -86,13 +88,15 @@
   // Host reports whether more players can still join: only in the lobby (before the game starts), and the room holds the host + 4 players
   let lobbyCount = 1;
   let inLobby = true;
+  let sentJoinable = null;   // only tell CrazyGames when the value changes (repeated calls get rate limited)
   function refreshJoinable() {
     const g = gm();
-    if (g && currentRoom && g.updateRoom && window.Network && window.Network.getMode() === 'host') {
-      safe(() => g.updateRoom({ isJoinable: inLobby && lobbyCount < 5 }));
-    } else if (g && currentRoom && g.updateRoom) {
-      safe(() => g.updateRoom({ isJoinable: inLobby }));   // guests: not joinable once the match has started
-    }
+    if (!g || !currentRoom || !g.updateRoom) return;
+    const host = window.Network && window.Network.getMode() === 'host';
+    const joinable = inLobby && (!host || lobbyCount < 5);   // guests: not joinable once the match has started
+    if (joinable === sentJoinable) return;
+    sentJoinable = joinable;
+    safe(() => g.updateRoom({ isJoinable: joinable }));
   }
   function lobbyChanged(count) { lobbyCount = count; refreshJoinable(); }
 

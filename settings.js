@@ -196,7 +196,7 @@
     if (phase === 'rule_notice' || guestRuleOpen()) {
       const rk = isOnlineClient() ? 'g' + guestRuleQueue.length :   /* no round number: the host moving on must not restart this player's seconds */ gameState.currentRound + ':' + (gameState.ruleNoticeQueue || []).length;
       if (rk !== ruleKey) { ruleKey = rk; ruleSince = Date.now(); }
-      const secs = nobodyAlive() ? DEAD_MS : RULE_MS;   // fixed, not from Settings (Settings seconds are only for Meltdowns and Begin)
+      const secs = nobodyAlive() || (!isOnlineClient() && isDead()) ? DEAD_MS : RULE_MS;   // an eliminated host has no OK button, so the room does not wait for it   // fixed, not from Settings (Settings seconds are only for Meltdowns and Begin)
       const left = Math.max(0, Math.ceil(secs - (Date.now() - ruleSince) / 1000));
       if (ack && ack.style.display !== 'none') ack.textContent = ack.textContent.replace(/ \(\d+s\)$/, '') + ` (${left}s)`;
       if (left <= 0) {
