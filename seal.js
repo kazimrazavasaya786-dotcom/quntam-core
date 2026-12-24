@@ -36,6 +36,9 @@
     function catchUp() {
       if (latest && !reading() && pos(latest.gameState) >= pos(gameState)) { const p = latest; latest = null; window.syncClientFromHost(p); }
     }
+    // An eliminated player only watches: follow the host exactly, with no own countdown, no held updates and no rule popups
+    const isOut = (cfg) => !!cfg && cfg.players.some((p) => p.id === myPlayerId && !p.isAlive);
+    function quietPopups() { guestRuleQueue = []; hideRuleNoticeModal(); hideMultiplierPopup(); }
     function ownStep() {
       if (gameState.phase === 'reveal') {
         window.handleArenaAction('self');
@@ -80,14 +83,16 @@
       else if (!ending && reading()) ownStep();
     });
     setInterval(() => {
-      if (isOnlineClient() && !ending && reading() && endsAt && Date.now() >= endsAt) { endsAt = 0; ownStep(); }
+      if (isOnlineClient() && !isOut(gameConfig) && !ending && reading() && endsAt && Date.now() >= endsAt) { endsAt = 0; ownStep(); }
     }, 250);
     ackBtn.addEventListener('click', () => {
       if (isOnlineClient() && guestRuleOpen()) guestAckRule();   // each player closes their own rule popup
     });
-    window.syncClientFromHost = (payload) => {
+    const apply = (payload) => {
       const n = payload.gameState;
-      if (n.phase !== 'setup' && gameState.phase !== 'setup' && gameState.phase !== 'game_over') {
+      const out = isOut(gameConfig) || isOut(payload.gameConfig);
+      if (out && n.phase !== 'setup') ending = false;
+      if (!out && n.phase !== 'setup' && gameState.phase !== 'setup' && gameState.phase !== 'game_over') {
         if (ending && n.phase !== 'game_over') { latest = payload; return; }
         if (!ending && reading() && pos(n) > pos(gameState)) { latest = payload; return; }
         if (n.phase !== 'game_over' && pos(n) < pos(gameState)) return;   // this player is already further on
@@ -111,6 +116,7 @@
         else beginBtn.style.display = 'none';
       }
       if (guestRuleOpen()) ackBtn.style.display = 'block';
+      if (isOut(gameConfig)) quietPopups();
       if (mine && mine.round !== g.currentRound) mine = null;
       if (g.phase === 'input') {
         if (g.hostSeal && (!hostSeen || hostSeen.round !== g.currentRound)) hostSeen = { round: g.currentRound, seal: g.hostSeal };
@@ -123,6 +129,26 @@
         });
       }
       if (window.qcTickNow) window.qcTickNow();   // decide right now (own countdown, auto begin) instead of up to 0.25 s later
+    };
+
+    // Eliminated player: show every state in order, and keep each round result on screen for a few seconds,
+    // even when the host has already moved on
+    const RESULT_MS = 3000;
+    let backlog = [], holdUntil = 0, drainTimer = null;
+    function drain() {
+      drainTimer = null;
+      while (backlog.length) {
+        const wait = holdUntil - Date.now();
+        if (wait > 0) { drainTimer = setTimeout(drain, wait); return; }
+        const p = backlog.shift();
+        apply(p);
+        holdUntil = p.gameState.phase === 'meltdown_check' ? Date.now() + RESULT_MS : 0;
+      }
+    }
+    window.syncClientFromHost = (payload) => {
+      if (payload.gameState.phase !== 'setup' && (isOut(gameConfig) || backlog.length)) { backlog.push(payload); if (!drainTimer) drain(); return; }
+      backlog = []; holdUntil = 0; clearTimeout(drainTimer); drainTimer = null;
+      apply(payload);
     };
 
     /* ---- host ---- */
@@ -169,6 +195,18 @@
       }
       return dropped;
     }
+    // An eliminated host has no button to press. As soon as every living player has locked a number, move straight on
+    // instead of making them sit through the host's countdown.
+    setInterval(() => {
+      if (!isOnlineHost()) return;
+      const h = hostPlayer(), ph = gameState.phase;
+      if (!h || h.isAlive || (ph !== 'meltdown_check' && ph !== 'arena')) return;
+      const living = gameConfig.players.filter((p) => p.isAlive && p.type === 'human');
+      const nextRound = ph === 'meltdown_check' ? rid() + 1 : rid();
+      const ready = (p) => (ph === 'arena' && p.lastChoice !== null) || (early.has(p.id) && early.get(p.id).data.choice.round === nextRound);
+      if (living.length && living.every(ready)) window.handleArenaAction('guest');
+    }, 250);
+
     const lost = net.events.onConnectionLost;
     net.events.onConnectionLost = (message, peer) => {
       if (lost) lost(message, peer);
