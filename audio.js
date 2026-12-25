@@ -19,7 +19,7 @@ class QuantumAudio {
     }
   }
 
-  // CrazyGames mute setting: overrides the in-game sound toggles
+  // Platform mute (ads): overrides the in-game sound toggles
   setPlatformMute(muted) {
     this.platformMuted = !!muted;
     if (this.out) this.out.gain.value = this.platformMuted ? 0 : 1;

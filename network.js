@@ -92,7 +92,7 @@ const QCId = (function () {
 
 // Play Online (random matchmaking) needs 3+ players searching at the same time.
 // Switched off while the player count is small. Set to true to bring the button back.
-const ONLINE_QUEUE_ENABLED = false;
+const ONLINE_QUEUE_ENABLED = true;
 
 // Room codes come from a PeerJS "signaling" server. By default the free public one (0.peerjs.com) is used.
 // It is shared by many games and can be slow, busy or blocked on some networks. If room codes do not appear,
@@ -200,7 +200,7 @@ function destroyPeer() {
   } catch (_) {}
   myPeerId = null;
   roomCode = null;
-  if (window.CG) window.CG.roomClosed();
+  if (window.Portal) window.Portal.roomClosed();
 }
 
 // True once the host has started a game. New players can only join while the room is still in the lobby.
@@ -218,7 +218,7 @@ function getLobbySnapshot() {
 
 function emitLobbyUpdate() {
   const lobby = getLobbySnapshot();
-  if (window.CG && netMode === 'host') window.CG.lobbyChanged(lobby.length);
+  if (window.Portal && netMode === 'host') window.Portal.lobbyChanged(lobby.length);
   if (netEvents.onLobbyUpdate) netEvents.onLobbyUpdate(lobby);
   sendToAllClients({ type: 'LOBBY_UPDATE', lobby }, 'lobby');
 }
@@ -356,7 +356,7 @@ function startHosting(name, _order, _i, _tried) {
     opened = true;
     clearTimeout(waitTimer);
     myPeerId = id;
-    if (window.CG) window.CG.roomOpened(roomCode, true);
+    if (window.Portal) window.Portal.roomOpened(roomCode, true);
     if (netEvents.onRoomCreated) netEvents.onRoomCreated(roomCode);
     emitLobbyUpdate();
   });
@@ -470,7 +470,7 @@ function joinRoom(code, name, _order, _i, _retried) {
 
       if (data.type === 'WELCOME') {
         welcomed = true;
-        if (window.CG) window.CG.roomOpened(data.roomCode, false);
+        if (window.Portal) window.Portal.roomOpened(data.roomCode, false);
         if (netEvents.onJoinedRoom) {
           netEvents.onJoinedRoom(data.roomCode, data.lobby);
         }

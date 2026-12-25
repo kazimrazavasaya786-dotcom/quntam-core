@@ -3795,7 +3795,6 @@ function setupExplainer() {
 // Welcome screen: ask for the player's name, then show the how-to-play popup
 function setupNameGate() {
   // Guest login: players start at once with an automatic name, and choose a username when they first open multiplayer.
-  // CrazyGames players who are logged in skip it and use their account name.
   const GUEST_KEY = 'quantum_core_guest';
   const gate = document.getElementById('name-gate');
   const input = document.getElementById('player-name-input');
@@ -3860,7 +3859,7 @@ function setupNameGate() {
 
   // Used by the Settings screen. Returns '' when the name was accepted, otherwise the message to show.
   window.qcSetName = (raw) => {
-    if (window.qcNameLocked) return 'Your name comes from your CrazyGames account.';
+    if (window.qcNameLocked) return 'Your name cannot be changed here.';
     const n = String(raw || '').replace(/[\u0000-\u001f\u007f<>]/g, '').replace(/\s+/g, ' ').trim().slice(0, 20);
     if (!n) return 'Please enter a name.';
     if (/^AI\s*\d+$/i.test(n)) return 'That name is reserved for computer players.';
@@ -3910,23 +3909,6 @@ function setupNameGate() {
       try { localStorage.setItem('quantum_core_rules_seen', '1'); } catch (e) {}
     }
 
-    // CrazyGames: use the account name when the SDK is on the page and the player is logged in
-    const cg = window.CrazyGames && window.CrazyGames.SDK;
-    if (cg && typeof cg.init === 'function') {
-      // Start the SDK first: reading cg.user before that throws. crazygames.js reuses the same start.
-      window.qcSdkInit = window.qcSdkInit || Promise.resolve().then(() => cg.init());
-      window.qcSdkInit
-        .then(() => (cg.environment === 'disabled' ? null : cg.user.getUser()))
-        .then((u) => {
-          const cgName = u && u.username ? QCNames.clean(u.username, '') : '';
-          if (cgName) {
-            window.qcNameLocked = true;
-            apply(cgName, false);
-            if (gate && gate.style.display !== 'none') closeLogin(true);   // answered while the username screen was open
-          }
-        })
-        .catch(() => {});
-    }
   }, 0);
 }
 

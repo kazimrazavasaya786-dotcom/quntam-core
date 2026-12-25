@@ -46,7 +46,7 @@ body {
   overflow-x: hidden;
   min-height: 100vh;
   position: relative;
-  /* No text selection or magnifier on double-tap / long-press (CrazyGames mobile requirement) */
+  /* No text selection or magnifier on double-tap / long-press (mobile requirement) */
   -webkit-user-select: none;
   -moz-user-select: none;
   -ms-user-select: none;
@@ -3026,7 +3026,7 @@ body.ranked-match #victory-rematch-panel { display: none !important; }
 .qc-dialog-buttons { display: flex; gap: 0.75rem; justify-content: flex-end; }
 
 
-/* Safe areas on wide / landscape screens (notches, rounded corners, the CrazyGames app). Narrow screens already have these. */
+/* Safe areas on wide / landscape screens (notches, rounded corners, portal apps). Narrow screens already have these. */
 @media (min-width: 901px) {
   body {
     padding-left: env(safe-area-inset-left, 0px);
@@ -3061,7 +3061,7 @@ body.ranked-match #victory-rematch-panel { display: none !important; }
 }
 
 /* ============================================================
-   SHORT SCREENS (CrazyGames iframe sizes like 907x510, 800x450)
+   SHORT SCREENS (portal iframe sizes like 907x510, 800x450)
    Compact header, no hero text over the 3D core, and the main
    buttons stay visible without scrolling to find them.
    ============================================================ */

@@ -554,7 +554,7 @@
   function nameCardHTML(name, coins) {
     const locked = !!window.qcNameLocked, inRoom = mode() !== 'local';
     const can = !locked && !inRoom && coins >= NAME_CARD_PRICE;
-    const note = locked ? 'Your name comes from your CrazyGames account, so it cannot be changed here.'
+    const note = locked ? 'Your name is locked, so it cannot be changed here.'
       : inRoom ? 'Leave your room first, then you can use a Name Change Card.'
       : 'This is the only way to change your display name. Your coins, items and stats stay with you.';
     return '<div class="shop-mission-ico">&#127915;</div>' +
@@ -568,7 +568,7 @@
   }
   // Returns true when the name was changed. A refused name or a missing coin never costs anything.
   function useNameCard(raw) {
-    if (window.qcNameLocked) { say('Your name comes from your CrazyGames account.', true); return false; }
+    if (window.qcNameLocked) { say('Your name is locked.', true); return false; }
     if (mode() !== 'local') { say('Leave your room first, then use the card.', true); return false; }
     if (S()) { say('Name cards are not available with the online wallet yet.', true); return false; }
     const old = activeName(), a = acct(old);
